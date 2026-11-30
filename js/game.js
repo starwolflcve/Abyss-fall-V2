@@ -92,7 +92,7 @@ function gameMenu(title, details, items, selected, footer, minWidth) {
   [lines, pad] = padLines(lines, minWidth);
   itemStart += pad;
   let width = panelWidth(minWidth);
-  const header = ' A B Y S S   F A L L  /  ' + title.toUpperCase() + ' ';
+  const header = ' ' + title.toUpperCase() + ' ';
   width = Math.max(width, visibleLen(header) + 2);
   for (const line of lines) width = Math.max(width, visibleLen(line) + 6);
 
@@ -131,14 +131,32 @@ function printCentered(extraRows, ...blocks) {
 
 function printScene(art, panel) {
   const [cols, rows] = termSize();
-  art = trimNL(art);
+  let lines = trimNL(art).split('\n');
   let artWidth = 0;
-  for (const l of art.split('\n')) artWidth = Math.max(artWidth, rlen(l));
-  if (artWidth > cols || art.split('\n').length + panel.split('\n').length + 1 > rows) {
-    printCentered(0, panel);
-    return;
+  for (const l of lines) artWidth = Math.max(artWidth, rlen(l));
+  const maxW = cols - 2, maxH = Math.max(6, rows - panel.split('\n').length - 1);
+  // trop grand pour l'écran : on réduit le dessin plutôt que de le cacher
+  if (artWidth > maxW || lines.length > maxH) lines = shrinkArt(lines, artWidth, Math.min(artWidth, maxW), Math.min(lines.length, maxH));
+  printCentered(0, uiGreen + lines.join('\n') + uiReset, '', panel);
+}
+
+// shrinkArt : réduit un dessin en caractères (échantillonnage des lignes et
+// colonnes) ; un caractère plein l'emporte sur un vide pour garder les traits.
+function shrinkArt(lines, width, outW, outH) {
+  const grid = lines.map((l) => { const a = Array.from(l); while (a.length < width) a.push(' '); return a; });
+  const out = [];
+  for (let y = 0; y < outH; y++) {
+    const y0 = Math.floor((y * grid.length) / outH), y1 = Math.max(y0 + 1, Math.floor(((y + 1) * grid.length) / outH));
+    let s = '';
+    for (let x = 0; x < outW; x++) {
+      const x0 = Math.floor((x * width) / outW), x1 = Math.max(x0 + 1, Math.floor(((x + 1) * width) / outW));
+      let ch = ' ';
+      for (let yy = y0; yy < y1 && ch === ' '; yy++) for (let xx = x0; xx < x1 && ch === ' '; xx++) ch = grid[yy][xx];
+      s += ch;
+    }
+    out.push(s.replace(/\s+$/, ''));
   }
-  printCentered(0, uiGreen + art + uiReset, '', panel);
+  return out;
 }
 
 const pixelGlyphs = {
@@ -153,8 +171,8 @@ function printPixelScene(art, panel) {
   for (const l of grid) width = Math.max(width, rlen(l));
   const [cols, rows] = termSize();
   const panelHeight = panel.split('\n').length;
-  const zoom = Math.min(cols / (2 * width), (rows - panelHeight - 1) / grid.length, maxPixelZoom);
-  if (zoom < 1) { printCentered(0, panel); return; }
+  // trop peu de place : le décor est réduit (jamais masqué)
+  const zoom = Math.max(0.25, Math.min((cols - 2) / (2 * width), (rows - panelHeight - 1) / grid.length, maxPixelZoom));
   printCentered(0, renderPixelArt(grid, width, Math.floor(2 * width * zoom), Math.floor(grid.length * zoom)), '', panel);
 }
 
@@ -206,6 +224,10 @@ const dicoennemis = {
   vampire: { sante: 125, defense: 30, agilite: 65, argent: 40, xp: 30 },
   pingouin: { sante: 300, defense: 80, agilite: 65, argent: 0, xp: 100 },
   gobelin: { sante: 30, defense: 10, agilite: 60, argent: 10, xp: 15 },
+  'roi gobelin': { sante: 120, defense: 25, agilite: 50, argent: 60, xp: 60 },
+  'seigneur squelette': { sante: 170, defense: 35, agilite: 45, argent: 90, xp: 80 },
+  'vampire ancien': { sante: 220, defense: 45, agilite: 60, argent: 120, xp: 100 },
+  'seigneur bandit': { sante: 260, defense: 55, agilite: 50, argent: 150, xp: 120 },
 };
 const AttaquePhysique = {
   "coup d'épée": 40, 'coup de poing': 10, "Coup d'os": 15, fleche: 30, 'souffle de feu': 70, calin: 0,
@@ -234,6 +256,7 @@ let ClasseChoisie = '';
 let RaceChoisie = '';
 let savedCheckpoint = null;
 let lastMsg = '';
+let godMode = false; // pseudo « SuperMax » : invincible, mana infini, bourse pleine
 let c = 0; // étage courant
 
 const xpPerLevel = 100;
@@ -337,9 +360,40 @@ function upgradeItem(item) {
   return `${item} passe au niveau ${eq[item]}.`;
 }
 
-const weaponDamageBonus = () => Math.max((Joueur.equip[Joueur.classe.arme] || 0) - 1, 0) * 5;
+const weaponDamageBonus = () => Math.max((Joueur.equip[Joueur.classe.arme] || 0) - 1, 0) * 5 + legendaryBonus();
 const armorDefenseBonus = () => Math.max((Joueur.equip[Joueur.classe.armure] || 0) - 1, 0) * 5;
 const playerDamageTaken = (attack) => Math.max(enemyScale(attack) - idiv(Joueur.race.defense + armorDefenseBonus(), 10), 0);
+
+// Décor du marchand en pixel art, dans le même style que la forge
+// (# % + . : nuances de vert ; @ * o : : leurs versions claires).
+const marchandPixelArt = [
+  '################################################',
+  '%%%%%%%%#%%%%%%%%%%%%%%#%%%%%%%%%%%%%%%#%%%%%%%%',
+  '.... ...#.. ......  ...:...  .......#.... .... .',
+  '############### ..    :@:    ..  ###############',
+  '%.o..*..o..*..% ..   @*o*@   ..  %    o@@@o    %',
+  '%.@..@..@..@..% ..    @#@    ..  %   @@#*#@@   %',
+  '###############       %%%%       %   @@#*#@@   %',
+  '%..*o..o*..*o.%     %%%%%%%%     %    o@@@o    %',
+  '%..@@..@@..@@.%    %%%++++%%%    ###############',
+  '###############    %%+@++@+%%    %  .o.   .o.  %',
+  '%.o..o..*..o..%    %%++#+++%%    % .*@*. .*@*. %',
+  '%.@..@..@..@..%     %######%     % .@@@. .@@@. %',
+  '###############   %%%%####%%%%   ###############',
+  ' .%%%%%.  .  .  ++%%%%%%%%%%%%++  .  ######### .',
+  ' .%#%#%. .  .  ++%%%%%%%%%%%%%%++  . #%%%#%%%# .',
+  '################################################',
+  '%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%',
+  '%  o*o   :@@:      o@o    o@o      :@@:   o*o  %',
+  '%  *@*   @##@  .   @@@    @@@   .  @##@   *@*  %',
+  '################################################',
+  ' #..#  .     .     .      .         .     . #..#',
+  ' #%%#    .      .      .      .      .      #%%#',
+].join('\n');
+
+// forge et marchand : le texte se réduit si besoin pour que le décor (22 lignes)
+// et le menu tiennent toujours ensemble
+const shopFit = { cols: 110, rows: 44 };
 
 async function runShopMenu(title, art, scene, itemsFn, selectItem) {
   let selected = 0;
@@ -350,7 +404,7 @@ async function runShopMenu(title, art, scene, itemsFn, selectItem) {
       const details = [`Argent : ${Joueur.inventaire.argent} pièces`];
       if (message) details.push(message);
       scene(art, gameMenu(title, details, itemsFn(), selected, '↑/↓ ou Z/S : choisir  •  Entrée : valider  •  Échap : retour', normalWidth));
-    });
+    }, shopFit);
     const k = await getKey();
     if (k.key === 'esc') return;
     if (isUp(k)) selected = cycle(selected, -1, items.length);
@@ -363,7 +417,7 @@ async function runShopMenu(title, art, scene, itemsFn, selectItem) {
 }
 
 async function Marchand() {
-  await runShopMenu('Marchand', DATA.art.marchand, printScene, () => [
+  await runShopMenu('Marchand', marchandPixelArt, printPixelScene, () => [
     'Potion de soin - 25 pièces',
     'Potion de mana - 20 pièces',
     'Fiole de vie (+1 vie) - 150 pièces',
@@ -410,6 +464,7 @@ function characterSheet() {
     `XP : ${r.xp}  (niveau suivant à ${(r.level + 1) * xpPerLevel})`,
     '',
     `Arme : ${cl.arme} (niv. ${eq[cl.arme]})`,
+    ...(legendaryBonus() ? [`Arme légendaire : ${legendaryById(Joueur.legendaireEquipe).nom} (+${legendaryBonus()} dégâts)`] : []),
     `Armure : ${cl.armure} (niv. ${eq[cl.armure]})`,
     `Attaques : ${cl.attaque1}, ${cl.attaque2}, ${cl.attaque3}`,
     `Sorts : ${cl.sort1}, ${cl.sort2}`,
@@ -429,16 +484,271 @@ async function affichestat() {
 }
 
 // =====================================================================
+// Inventaire (touche I)
+// =====================================================================
+const isInventoryKey = (k) => k.ch === 'i' || k.ch === 'I';
+
+function itemDescription(name) {
+  if (name === 'potion de soin') return `rend ${objetsbuff[name]} PV`;
+  if (name === 'potion de mana') return `rend ${objetsbuff[name]} PM`;
+  if (lootPrices[name]) return `butin, se vend ${lootPrices[name]} pièces`;
+  return '';
+}
+
+function inventoryItems() {
+  const inv = Joueur.inventaire;
+  const order = (n) => (n in objetsbuff ? 0 : 1);
+  return Object.keys(inv)
+    .filter((n) => n !== 'argent' && inv[n] > 0)
+    .sort((a, b) => order(a) - order(b) || a.localeCompare(b));
+}
+
+function usePotionOutside(name) {
+  const inv = Joueur.inventaire;
+  const r = Joueur.race;
+  r.santeMax = Math.max(r.santeMax, r.sante);
+  r.manaMax = Math.max(r.manaMax, r.mana);
+  const [stat, max, label] = name === 'potion de mana' ? ['mana', 'manaMax', 'PM'] : ['sante', 'santeMax', 'PV'];
+  if (r[stat] >= r[max]) return `Tes ${label} sont déjà au maximum.`;
+  const gain = Math.min(objetsbuff[name], r[max] - r[stat]);
+  inv[name]--;
+  r[stat] += gain;
+  return `Tu bois une ${name} : +${gain} ${label}.`;
+}
+
+// overlayPanel pose un panneau au centre de l'écran, par-dessus ce qui est déjà
+// dessiné (la carte reste visible autour), avec une ombre portée.
+function overlayPanel(panel) {
+  const [cols, rows] = termSize();
+  const lines = panel.split('\n');
+  const width = Math.max(...lines.map(visibleLen));
+  const row0 = Math.max(0, idiv(rows - lines.length, 2));
+  const col0 = Math.max(0, idiv(cols - width, 2));
+  const shadow = rep(' ', width);
+  lines.forEach((_, i) => Term.overlay(row0 + i + 1, col0 + 2, shadow, '#000000'));
+  lines.forEach((l, i) => Term.overlay(row0 + i, col0, uiGreen + l, Term.bgColor));
+}
+
+// ---------- Panneau « salle du donjon » ----------
+// Même vocabulaire que la carte : murs pleins texturés (█ ▓), sol en damier (░),
+// torches jaunes sur le mur du haut, barre d'état en bas comme sous la carte.
+const wallRow = (width, row) => {
+  let s = '';
+  for (let x = 0; x < width; x++) s += (x + 2 * (row % 2)) % 4 === 3 ? '▓' : '█';
+  return s;
+};
+const floorRow = (n, row, offset) => {
+  let s = '';
+  for (let i = 0; i < n; i++) s += (offset + i + row) % 2 === 0 ? '░' : ' ';
+  return s;
+};
+
+// dungeonPanel : title (texte du mur du haut), lines (contenu, codes ANSI admis ;
+// '' = ligne de sol), status (barre d'état sous le panneau).
+function dungeonPanel(title, lines, status, minInner) {
+  const [cols] = termSize();
+  let inner = Math.max(minInner, ...lines.map((l) => visibleLen(l) + 6), visibleLen(title) + 16);
+  inner = Math.min(inner, cols - 8);
+  const W = inner + 4;
+  const wall = themeColor(), floor = themeDim(), torch = ESC + '[1;93m', bright = themeBright();
+  const out = [];
+  // mur du haut : texture + torches + titre gravé au centre
+  out.push(wall + wallRow(W, 0) + uiReset);
+  const t = ` ${title} `;
+  const tl = visibleLen(t);
+  const tStart = idiv(W - tl, 2);
+  const t1 = Math.max(2, idiv(tStart, 2) - 1), t2 = W - t1 - 2;
+  let row1 = '';
+  const base = wallRow(W, 1);
+  for (let x = 0; x < W;) {
+    if (x === t1 || x === t2) { row1 += torch + '◢◣' + uiReset + wall; x += 2; continue; }
+    if (x === tStart) { row1 += uiReset + bright + t + uiReset + wall; x += tl; continue; }
+    row1 += base[x]; x++;
+  }
+  out.push(wall + row1 + uiReset);
+  // bord du mur au-dessus du sol (comme sur la carte)
+  out.push(wall + '██' + rep('▀', inner) + '██' + uiReset);
+  // sol + contenu
+  const body = ['', ...lines, ''];
+  body.forEach((l, i) => {
+    const r = i + 3;
+    const len = visibleLen(l);
+    // sol en damier sur les bords, zone de texte dégagée au centre
+    const edge = i === 0 || i === body.length - 1;
+    if (edge) { out.push(wall + '██' + floor + floorRow(inner, r, 2) + uiReset + wall + '██' + uiReset); return; }
+    const left = floorRow(2, r, 2);
+    const right = floorRow(2, r, inner);
+    const content = uiReset + uiGreen + l + uiReset + rep(' ', inner - 4 - len);
+    out.push(wall + '██' + floor + left + content + floor + right + uiReset + wall + '██' + uiReset);
+  });
+  // mur du bas
+  out.push(wall + wallRow(W, body.length + 3) + uiReset);
+  // barre d'état, comme sous la carte
+  out.push(uiReset + padVisible(status, W) + uiReset);
+  return out.join('\n');
+}
+
+const invIcon = (name) => {
+  if (name === 'potion de soin') return ESC + '[1;91m♥';
+  if (name === 'potion de mana') return ESC + '[1;94m♦';
+  return ESC + '[93m▪';
+};
+
+// Inventaire : under redessine l'écran de derrière (la carte, le village) et
+// le panneau s'affiche par-dessus, comme une fenêtre dans la page.
+async function Inventaire(under, big = false) {
+  let selected = 0;
+  let message = '';
+  for (;;) {
+    // entrées sélectionnables : armes légendaires puis objets du sac
+    const legends = (Joueur.legendaires || []).map(legendaryById).filter(Boolean);
+    const items = inventoryItems();
+    const total = legends.length + items.length;
+    selected = total ? clamp(selected, 0, total - 1) : 0;
+    Term.show(() => {
+      const r = Joueur.race, cl = Joueur.classe, eq = Joueur.equip, inv = Joueur.inventaire;
+      const nameWidth = Math.max(16, ...items.map(rlen), ...legends.map((l) => rlen(l.nom)));
+      const heading = (txt) => uiBrightGreen + '▌' + txt + uiReset;
+      const dim = (txt) => DIM + uiGreen + txt + uiReset;
+      const equippedLegend = Joueur.legendaireEquipe ? legendaryById(Joueur.legendaireEquipe) : null;
+      const lines = [heading('ÉQUIPEMENT')];
+      if (equippedLegend) lines.push(`  ${equippedLegend.color}⚔${uiReset} ${equippedLegend.color}${padR(equippedLegend.nom, nameWidth)}${uiReset}${dim(` légendaire, +${equippedLegend.bonus} dégâts`)}`);
+      else lines.push(`  ${ESC}[97m⚔${uiReset} ${uiGreen}${padR(cl.arme, nameWidth)}${dim(` niv. ${eq[cl.arme]}`)}`);
+      lines.push(`  ${ESC}[97m▣${uiReset} ${uiGreen}${padR(cl.armure, nameWidth)}${dim(` niv. ${eq[cl.armure]}`)}`);
+      if (legends.length) {
+        lines.push('', heading('ARMES LÉGENDAIRES'));
+        legends.forEach((l, i) => {
+          const sel = i === selected;
+          const cursor = sel ? ESC + '[1;97m▸' : ' ';
+          const on = Joueur.legendaireEquipe === l.id;
+          const label = (sel ? uiBrightGreen : uiGreen) + padR(l.nom, nameWidth) + '  ' + (on ? ESC + '[1;93mÉQUIPÉE' : '       ');
+          lines.push(` ${cursor}${uiReset}${l.color}★${uiReset} ${label}${uiReset} ${dim(`+${l.bonus} dégâts`)}`);
+        });
+      }
+      lines.push('', heading('SAC'));
+      if (!items.length) lines.push(dim('  Ton sac est vide.'));
+      items.forEach((n, j) => {
+        const i = j + legends.length;
+        const sel = i === selected;
+        const cursor = sel ? ESC + '[1;97m▸' : ' ';
+        const label = (sel ? uiBrightGreen : uiGreen) + padR(n, nameWidth) + '  x' + padR(String(inv[n]), 3);
+        lines.push(` ${cursor}${uiReset}${invIcon(n)}${uiReset} ${label}${uiReset} ${dim(itemDescription(n))}`);
+      });
+      lines.push('');
+      if (message) lines.push(uiBrightGreen + message + uiReset, '');
+      lines.push(dim(total ? '↑/↓ choisir  •  Entrée utiliser / équiper  •  I / Échap fermer' : 'I / Échap fermer'));
+      const status = `${uiGreen} ${heartsColored(playerLives())}${uiGreen} │ Or ${inv.argent} │ PV ${r.sante}/${Math.max(r.santeMax, r.sante)} │ PM ${r.mana}/${Math.max(r.manaMax, r.mana)}${godMode ? ' │ ' + ESC + '[1;93mGOD MODE' : ''}`;
+      const panel = dungeonPanel('I N V E N T A I R E', lines, status, 52);
+      if (under) { under(); overlayPanel(panel); } else printCentered(0, panel);
+    }, big);
+    const k = await getKey();
+    if (k.key === 'esc' || isInventoryKey(k)) return;
+    if (!total) continue;
+    if (isUp(k)) { selected = cycle(selected, -1, total); message = ''; }
+    else if (isDown(k)) { selected = cycle(selected, 1, total); message = ''; }
+    else if (k.key === 'enter') {
+      if (selected < legends.length) {
+        const l = legends[selected];
+        if (Joueur.legendaireEquipe === l.id) { Joueur.legendaireEquipe = null; message = `Tu ranges ${l.nom}.`; }
+        else { Joueur.legendaireEquipe = l.id; message = `Tu équipes ${l.nom} : +${l.bonus} dégâts.`; }
+      } else {
+        const name = items[selected - legends.length];
+        message = name in objetsbuff ? usePotionOutside(name) : `${name} : à vendre chez le marchand.`;
+      }
+    }
+  }
+}
+
+// =====================================================================
+// Animation : perte d'une vie
+// =====================================================================
+const heartShape = [
+  ' ## ## ',
+  '#######',
+  '#######',
+  ' ##### ',
+  '  ###  ',
+  '   #   ',
+];
+
+// heartRows : un cœur en blocs. state : 'full' | 'flash' | 'crack1' | 'crack2' | 'empty'
+function heartRows(state, scale) {
+  const px = rep('█', 2 * scale), blank = rep(' ', 2 * scale);
+  const color = state === 'flash' ? ESC + '[1;97m' : state === 'empty' ? ESC + '[90m' : ESC + '[1;91m';
+  const gap = state === 'crack1' ? 1 : state === 'crack2' ? 2 : 0;
+  const out = [];
+  heartShape.forEach((row, r) => {
+    const cells = Array.from(row);
+    // fissure en zigzag au milieu du cœur
+    const split = 3 + (r % 2);
+    let s = '';
+    cells.forEach((cch, x) => {
+      if (gap && x === split) s += rep(' ', gap * scale);
+      if (cch !== '#') s += blank;
+      else if (state === 'empty') s += rep('░', 2 * scale);
+      else s += px;
+    });
+    s += rep(' ', (2 - gap) * scale); // largeur constante
+    for (let k = 0; k < scale; k++) out.push(color + s + uiReset);
+  });
+  return out;
+}
+
+async function lifeLostFx(before, after) {
+  if (before <= after) return;
+  Term.setLarge(true);
+  const [cols, rows] = termSize();
+  const n = Math.max(before, 1);
+  const slot = (scale) => (14 + 2) * scale + 4;
+  let scale = 2;
+  if (n * slot(scale) > cols - 4 || heartShape.length * scale + 8 > rows) scale = 1;
+  const draw = (states, text) => Term.show(() => {
+    const hearts = states.map((st) => heartRows(st, scale));
+    const lines = [];
+    for (let r = 0; r < hearts[0].length; r++) lines.push(hearts.map((h) => h[r]).join('    '));
+    printCentered(0, lines.join('\n'), '', text);
+  }, true);
+  const states = (last) => Array.from({ length: n }, (_, i) => (i < after ? 'full' : i === n - 1 ? last : 'empty'));
+  // flash rouge sur tout l'écran
+  for (const shade of ['▓', '▒', '░']) {
+    Term.show(() => { for (let i = 0; i < rows; i++) Term.println(ESC + '[31m' + rep(shade, cols)); }, true);
+    await sleep(55);
+  }
+  const title = ESC + '[1;91m' + 'T U   P E R D S   U N E   V I E' + uiReset;
+  draw(states('full'), title);
+  await sleep(450);
+  for (let i = 0; i < 3; i++) {
+    draw(states('flash'), title); await sleep(110);
+    draw(states('full'), title); await sleep(110);
+  }
+  draw(states('crack1'), title); await sleep(160);
+  draw(states('crack2'), title); await sleep(220);
+  const left = after > 0
+    ? `${uiGreen}Vies restantes : ${heartsColored(after)}`
+    : ESC + "[91mTu n'as plus aucune vie...";
+  draw(states('empty'), title + '\n\n' + left + uiReset);
+  await sleep(1300);
+  Input.flush();
+}
+
+// =====================================================================
 // Carte : décor et rendu (map_design.go)
 // =====================================================================
 const tileTorch = 'T', tilePillar = 'I', tileCrate = 'B', tileRubble = 'R', tileWater = 'W';
 const tileShrine = 'K', tileShrineLit = 'k';
+// salles des armes légendaires : sols décorés (praticables), décors et piédestaux
+const tileCarpet = 'r', tileGrass = 'v';
+const tileArmor = 'a', tileTree = 't', tileTarget = 'g', tileAnvil = 'n', tileBrazier = 'f';
+const tilePedestalEmpty = 'E';
+const tilePortal = 'L', tileExit = 'X';
+const tileSecret = 'H'; // mur fissuré qui cache le passage vers la salle légendaire
+const tileFloorBoss = 'Z'; // boss d'étage : vaincu, il laisse place à l'escalier
 const DIRS = [[0, -1], [0, 1], [-1, 0], [1, 0]];
 const key = (x, y) => y * 1000 + x;
 
-const isWallCell = (cell) => ['|', '-', '0', '_', '+', tileTorch].includes(cell);
-const mapWalkable = (cell) => cell === ' ' || cell === 'C' || cell === 'O' || cell === tileShrine || cell === tileShrineLit;
-const passableCell = (cell) => mapWalkable(cell) || cell === '#' || cell === 'D' || cell === 'P';
+const isWallCell = (cell) => ['|', '-', '0', '_', '+', tileTorch, 'H'].includes(cell);
+const mapWalkable = (cell) => cell === ' ' || cell === 'C' || cell === 'O' || cell === tileShrine || cell === tileShrineLit || cell === tileCarpet || cell === tileGrass;
+const passableCell = (cell) => mapWalkable(cell) || cell === '#' || cell === 'D' || cell === 'P' || cell === 'Z';
 const inBounds = (m, x, y) => y > 0 && y < m.length - 1 && x > 0 && x < m[y].length - 1;
 
 function roomExtent(m, x, y) {
@@ -559,8 +869,325 @@ const tileArts = {
   [tileShrineLit]: art(fixedColor(ESC + '[93m'), ['◢◣', '▐▌'], [' ◢◣ ', ' ██ ', ' ▐▌ ', '▝▀▀▘']),
   [tileRubble]: art(themeDim, ['▗▖', '▀▀'], ['    ', '  ▄ ', ' ▟█▖', '▀▀▀▀']),
   [tileWater]: art(fixedColor(ESC + '[94m'), ['≈≈', '≈≈'], ['≈≈≈≈', ' ≈≈ ', '≈≈≈≈', '≈ ≈ ']),
+  [tileCarpet]: art(fixedColor(ESC + '[31m'), ['▒▒', '▒▒'], ['▒▒▒▒', '▒▒▒▒', '▒▒▒▒', '▒▒▒▒']),
+  [tileGrass]: art(fixedColor(ESC + '[32m'), ['▖ ', ' ▘'], ['▖ ▗ ', '  ▘ ', ' ▝  ', '▗  ▖']),
+  [tileArmor]: art(fixedColor(ESC + '[37m'), ['▄▄', '▐▌'], [' ▄▄ ', '▐██▌', ' ██ ', ' ▐▌ ']),
+  [tileTree]: art(fixedColor(ESC + '[32m'), ['▟▙', '▐▌'], [' ▄▄ ', '████', '▀██▀', ' ▐▌ ']),
+  [tileTarget]: art(fixedColor(ESC + '[1;91m'), ['▛▜', '▙▟'], ['▗▄▄▖', '▌██▐', '▌██▐', '▝▀▀▘']),
+  [tileAnvil]: art(fixedColor(ESC + '[90m'), ['▄▄', '▟▙'], ['▄▄▄▄', '▀██▀', ' ██ ', '▟██▙']),
+  [tileBrazier]: art(fixedColor(ESC + '[1;91m'), ['◢◣', '▐▌'], [' ◢◣ ', '◢██◣', '▀██▀', ' ▐▌ ']),
+  [tileSecret]: art(themeColor, ['█▚', '▞█'], ['████', '██▚█', '█▞██', '████']),
+  [tileFloorBoss]: art(fixedColor(ESC + '[1;91m'), ['▲▲', '██'], ['▲◢◣▲', '████', '█◤◥█', '▀██▀']),
+  [tilePortal]: art(fixedColor(ESC + '[1;95m'), ['◢◣', '▌▐'], [' ◢◣ ', '◢▀▀◣', '▌▒▒▐', '▌▒▒▐']),
+  [tileExit]: art(fixedColor(ESC + '[93m'), ['▛▜', '▌▐'], ['▛▀▀▜', '▌  ▐', '▌  ▐', '▌  ▐']),
+  [tilePedestalEmpty]: art(fixedColor(ESC + '[90m'), ['  ', '▟▙'], ['    ', '    ', ' ▄▄ ', '▟██▙']),
 };
+// =====================================================================
+// Armes légendaires : une par étage profond (3 à 5), chacune dans sa propre salle,
+// posée sur un piédestal au centre.
+// =====================================================================
+const LEGENDAIRES = {
+  S: {
+    id: 'lame', nom: "Lame d'Aube", type: 'épée', bonus: 30, floor: 3,
+    salle: "Salle de la Lame d'Aube", color: ESC + '[1;96m',
+    perk: "+30 dégâts. Forgée dans la première lueur du jour.",
+    desc: "Une épée d'argent pâle dont le fil luit comme l'horizon au lever du soleil.",
+    poids: 'Léger', origine: "Forge d'Orvan l'Aveugle",
+    histoire: "Lorsque le premier soleil se leva sur les Abysses, le forgeron aveugle Orvan recueillit sa lueur dans un creuset d'argent et y trempa une lame sept jours durant. Les chroniques disent que la Lame d'Aube ne s'émousse jamais tant qu'il reste une étincelle d'espoir chez celui qui la porte.",
+    small: ['◢◣', '▟▙'], big: [' ◢◣ ', ' ▐▌ ', '─┼┼─', '▟██▙'],
+    art: [
+      '   @   ',
+      '  @#@  ',
+      '  @#@  ',
+      '  @#@  ',
+      '  @#@  ',
+      '  @#@  ',
+      '  @#@  ',
+      '  @#@  ',
+      '+++++++',
+      '  +%+  ',
+      '   %   ',
+      '   %   ',
+      '  +++  ',
+    ],
+  },
+  Y: {
+    id: 'arc', nom: 'Arc de Sylve', type: 'arc', bonus: 25, floor: 4,
+    salle: 'Bosquet de Sylve', color: ESC + '[1;92m',
+    perk: '+25 dégâts. Taillé dans le cœur d\'un arbre millénaire.',
+    desc: "Un arc de bois vivant, encore couvert de jeunes pousses, tendu d'un crin argenté.",
+    poids: 'Très léger', origine: 'Grand Chêne de Sylve',
+    histoire: "Taillé dans le cœur du Grand Chêne de Sylve, le dernier arbre à avoir poussé au fond du puits, cet arc fut tendu d'un crin de licorne par la gardienne Elwen. On raconte que ses flèches ne manquent jamais leur cible, car le vent lui-même se lève pour les guider.",
+    small: ['◢▌', '▟▙'], big: [' ▄▀▌', '▐──▌', ' ▀▄▌', '▟██▙'],
+    art: [
+      '       ##    ',
+      '      %  #   ',
+      '     %    #  ',
+      '    %     #  ',
+      '   %      #  ',
+      '  +@@@@@@@@@@',
+      '   %      #  ',
+      '    %     #  ',
+      '     %    #  ',
+      '      %  #   ',
+      '       ##    ',
+    ],
+  },
+  M: {
+    id: 'masse', nom: 'Masse du Titan', type: 'masse', bonus: 40, floor: 5,
+    salle: 'Forge du Titan', color: ESC + '[1;91m',
+    perk: '+40 dégâts. Si lourde que seuls les braves la soulèvent.',
+    desc: 'Une masse de pierre volcanique hérissée de pointes, encore tiède au toucher.',
+    poids: 'Écrasant', origine: 'Cœur du volcan Gorrhak',
+    histoire: "Le titan Gorrhak forgea cette masse dans le cœur d'un volcan pour briser les chaînes de son peuple. À sa mort, nul ne put la soulever pendant mille ans. Elle ne se laisse porter que par ceux dont le courage pèse plus lourd qu'elle.",
+    small: ['██', '▟▙'], big: ['▗██▖', '▝██▘', ' ▐▌ ', '▟██▙'],
+    art: [
+      '   +@+   ',
+      '  #####  ',
+      ' ##@#### ',
+      '@#######@',
+      ' ##@##@# ',
+      '  #####  ',
+      '   +%+   ',
+      '    %    ',
+      '    %    ',
+      '    %    ',
+      '   +++   ',
+    ],
+  },
+};
+const legendaryById = (id) => Object.values(LEGENDAIRES).find((l) => l.id === id);
+for (const [tile, l] of Object.entries(LEGENDAIRES)) tileArts[tile] = art(fixedColor(l.color), l.small, l.big);
+
+function legendaryBonus() {
+  if (!Joueur || !Joueur.legendaireEquipe) return 0;
+  const l = legendaryById(Joueur.legendaireEquipe);
+  return l ? l.bonus : 0;
+}
+const ownsLegendary = (id) => !!(Joueur && Joueur.legendaires && Joueur.legendaires.includes(id));
+
+// legendaryArtLines : grand dessin de l'arme (chaque pixel = 2 cases)
+function legendaryArtLines(l) {
+  const colors = { '#': l.color, '@': ESC + '[1;97m', '%': ESC + '[33m', '+': ESC + '[1;93m' };
+  return l.art.map((row) => {
+    let s = '', cur = '';
+    for (const ch of row) {
+      if (ch === ' ') { s += '  '; continue; }
+      if (colors[ch] !== cur) { cur = colors[ch]; s += uiReset + cur; }
+      s += '██';
+    }
+    return s + uiReset;
+  });
+}
+
+// wrapText : coupe un texte en lignes de largeur maximale width
+function wrapText(text, width) {
+  const out = [];
+  let line = '';
+  for (const word of text.split(/\s+/)) {
+    if (line && rlen(line) + 1 + rlen(word) > width) { out.push(line); line = word; }
+    else line = line ? line + ' ' + word : word;
+  }
+  if (line) out.push(line);
+  return out;
+}
+
+// legendCard : la fenêtre « arme mythique ». À gauche, l'arme dans un cadre
+// doré (reflet qui glisse, étincelles) ; à droite, rang, caractéristiques,
+// description et légende qui s'écrit peu à peu (reveal = caractères visibles).
+function legendCard(l, frame, reveal, equipped) {
+  const [cols] = termSize();
+  const gold = ESC + '[1;93m', goldDim = ESC + '[33m', white = ESC + '[1;97m';
+  const dim = DIM + uiGreen, text = uiGreen;
+  const artW = Math.max(...l.art.map(rlen));
+  const leftIn = Math.max(26, artW * 2 + 6);
+  const rightW = clamp(cols - leftIn - 12, 30, 46);
+
+  // --- colonne de droite ---
+  const right = [];
+  const add = (str) => right.push(str);
+  const heading = (t) => add(gold + '◆ ' + t + uiReset);
+  add(l.color + l.nom.toUpperCase().split('').join(' ') + uiReset);
+  add(gold + '★★★★★ MYTHIQUE' + uiReset + dim + '  ·  ' + l.type + ' légendaire' + uiReset);
+  add(goldDim + rep('─', rightW) + uiReset);
+  heading('CARACTÉRISTIQUES');
+  const stat = (k, v) => add(`  ${dim}${padR(k, 10)}${uiReset}${text}${v}${uiReset}`);
+  stat('Dégâts', `${white}+${l.bonus}${uiReset}${text}  (attaques physiques)`);
+  stat('Type', l.type[0].toUpperCase() + l.type.slice(1));
+  stat('Rareté', gold + 'Mythique' + uiReset);
+  stat('Poids', l.poids);
+  stat('Origine', l.origine);
+  stat('Statut', equipped ? uiBrightGreen + 'Équipée' + uiReset : 'Dans ton sac');
+  add('');
+  heading('DESCRIPTION');
+  for (const w of wrapText(l.desc, rightW - 2)) add('  ' + text + w + uiReset);
+  add('');
+  heading('LÉGENDE');
+  let left = reveal;
+  for (const w of wrapText('« ' + l.histoire + ' »', rightW - 2)) {
+    const shown = Array.from(w).slice(0, Math.max(0, left)).join('');
+    left -= rlen(w) + 1;
+    add('  ' + dim + shown + (left < 0 && left > -rlen(w) - 1 && frame % 2 ? gold + '▌' : '') + uiReset);
+  }
+
+  // --- colonne de gauche : l'arme dans son cadre ---
+  const innerH = Math.max(l.art.length + 4, right.length - 2);
+  const cells = Array.from({ length: innerH }, () => Array.from({ length: leftIn }, () => null));
+  const top = idiv(innerH - l.art.length, 2), x0 = idiv(leftIn - artW * 2, 2);
+  const pal = { '#': l.color, '%': goldDim, '+': gold };
+  const shine = [white, gold, l.color, white];
+  l.art.forEach((row, y) => Array.from(row).forEach((ch, x) => {
+    if (ch === ' ') return;
+    let color = ch === '@' ? shine[idiv(frame, 2) % 4] : pal[ch];
+    if ((x + y - frame) % 12 === 0) color = white; // reflet qui glisse sur l'arme
+    cells[top + y][x0 + 2 * x] = cells[top + y][x0 + 2 * x + 1] = ['█', color];
+  }));
+  // étincelles qui scintillent autour de l'arme
+  for (let k = 0; k < 7; k++) {
+    const h = (frame * 13 + k * 97) % (leftIn * innerH);
+    const sx = (h * 7 + k * 31) % leftIn, sy = (h * 3 + k * 17) % innerH;
+    if (!cells[sy][sx]) cells[sy][sx] = [['✦', '✧', '·', '⋆'][(k + frame) % 4], (k + frame) % 3 ? gold : white];
+  }
+  const leftRows = cells.map((row) => {
+    let str = '', cur = '';
+    for (const c of row) {
+      if (!c) { str += ' '; continue; }
+      if (c[1] !== cur) { cur = c[1]; str += uiReset + cur; }
+      str += c[0];
+    }
+    return str + uiReset;
+  });
+  const leftBox = [
+    l.color + '┌' + rep('─', leftIn) + '┐' + uiReset,
+    ...leftRows.map((r) => l.color + '│' + uiReset + r + l.color + '│' + uiReset),
+    l.color + '└' + rep('─', leftIn) + '┘' + uiReset,
+  ];
+
+  // --- assemblage dans le cadre doré ---
+  const H = Math.max(leftBox.length, right.length);
+  const innerW = leftIn + 2 + 3 + rightW;
+  const title = ' ✦  A R M E   L É G E N D A I R E  ✦ ';
+  const side = idiv(innerW + 2 - rlen(title), 2);
+  const out = [];
+  out.push(gold + '╔' + rep('═', side) + white + title + gold + rep('═', innerW + 2 - side - rlen(title)) + '╗' + uiReset);
+  out.push(gold + '║' + uiReset + rep(' ', innerW + 2) + gold + '║' + uiReset);
+  for (let i = 0; i < H; i++) {
+    const lb = leftBox[i] || rep(' ', leftIn + 2);
+    const rt = padVisible(right[i] || '', rightW);
+    out.push(gold + '║' + uiReset + ' ' + lb + '   ' + rt + ' ' + gold + '║' + uiReset);
+  }
+  out.push(gold + '║' + uiReset + rep(' ', innerW + 2) + gold + '║' + uiReset);
+  const foot = ' Entrée : continuer ';
+  const fs = idiv(innerW + 2 - rlen(foot), 2);
+  out.push(gold + '╚' + rep('═', fs) + uiReset + dim + foot + uiReset + gold + rep('═', innerW + 2 - fs - rlen(foot)) + '╝' + uiReset);
+  return out.join('\n');
+}
+
+// Plans des salles (porte en bas, au centre). Le piédestal est au centre.
+// 0 - | : murs   T : torche   r : tapis   v : herbe   W : eau
+const LEGENDARY_ROOMS = {
+  S: [
+    '0---T-----T-----T---0',
+    '|                   |',
+    '| a  I    r    I  a |',
+    '| a      rrr      a |',
+    '| I      rSr      I |',
+    '| a      rrr      a |',
+    '| a  I    r    I  a |',
+    '|         r         |',
+    '0---------r---------0',
+  ],
+  Y: [
+    '0-------------------0',
+    '|vt  vvv  vvv  vv tv|',
+    '|t g   v   v     g t|',
+    '|v  vv  vvvvv  vv  v|',
+    '|t   vv   Y   vv   t|',
+    '|v  vv  vvvvv  vv  v|',
+    '|t WWW   v v   WWW t|',
+    '|vt  v   v v   v  tv|',
+    '0---------v---------0',
+  ],
+  M: [
+    '0---T-----T-----T---0',
+    '|f  n    f f    n  f|',
+    '|                   |',
+    '| n  R    n    R  n |',
+    '|  R     fMf     R  |',
+    '|     f       f     |',
+    '| n  R         R  n |',
+    '|f   n         n   f|',
+    '0--------- ---------0',
+  ],
+};
+
+// placeLegendarySecret : cache l'entrée de la salle légendaire derrière un mur
+// fissuré, au fond de l'étage (loin du départ). Il faut foncer dans le mur pour
+// découvrir le passage.
+function placeLegendarySecret(m, inside, sx, sy, floor) {
+  const tile = legendaryTileForFloor(floor);
+  if (!tile || ownsLegendary(LEGENDAIRES[tile].id)) return;
+  const dist = new Map();
+  let farthest = 0;
+  for (const p of reachableMapCells(m, sx, sy)) { dist.set(key(p.x, p.y), p.d); farthest = Math.max(farthest, p.d); }
+  const spots = [];
+  for (let y = 1; y < m.length - 1; y++) {
+    for (let x = 1; x < m[y].length - 1; x++) {
+      if (m[y][x] !== '-' && m[y][x] !== '|') continue;
+      if (!inBounds(m, x, y)) continue;
+      // un seul côté donne sur une case atteignable : mur de fond, pas un couloir
+      const open = DIRS.filter(([dx, dy]) => dist.has(key(x + dx, y + dy)) && m[y + dy][x + dx] === ' ');
+      if (open.length !== 1) continue;
+      const d = dist.get(key(x + open[0][0], y + open[0][1]));
+      if (d >= farthest * 0.6) spots.push({ x, y, d });
+    }
+  }
+  if (!spots.length) return;
+  spots.sort((p, q) => q.d - p.d);
+  const pick = spots[randInt(Math.min(spots.length, 12))];
+  m[pick.y][pick.x] = tileSecret;
+}
+
+const legendaryTileForFloor = (floor) => Object.keys(LEGENDAIRES).find((t) => LEGENDAIRES[t].floor === floor);
+
+// buildLegendaryRoom : la salle comme une petite carte à part. Une rangée vide
+// l'entoure (les bords de carte ne sont pas jouables) et la porte devient la sortie.
+function buildLegendaryRoom(tile) {
+  const plan = LEGENDARY_ROOMS[tile];
+  const W = plan[0].length;
+  const blank = rep(' ', W + 2);
+  const rows = [blank, ...plan.map((r) => ' ' + r + ' '), blank];
+  const m = toGrid(rows);
+  const doorY = plan.length, doorX = 1 + idiv(W, 2);
+  m[doorY][doorX] = tileExit;
+  if (ownsLegendary(LEGENDAIRES[tile].id)) {
+    for (const row of m) row.forEach((cell, x) => { if (cell === tile) row[x] = tilePedestalEmpty; });
+  }
+  const inside = m.map((row, y) => row.map((_, x) => y > 1 && y < plan.length && x > 1 && x < W));
+  const g = new Game(m, doorX, doorY - 1, inside);
+  g.room = LEGENDAIRES[tile];
+  return g;
+}
+
 for (const a of [playerArt, ...Object.values(tileArts)]) {
+  a.small = a.small.map((r) => Array.from(r));
+  a.big = a.big.map((r) => Array.from(r));
+}
+
+// Motifs des animations
+const tinted = (a, code) => ({ color: fixedColor(code), small: a.small, big: a.big });
+// shifted décale un motif d'une colonne (coffre qui tremble)
+const shifted = (a, d) => ({
+  color: a.color,
+  small: a.small,
+  big: a.big.map((r) => (d > 0 ? [' ', ...r.slice(0, -1)] : [...r.slice(1), ' '])),
+});
+const chestOpenArt = art(fixedColor(ESC + '[1;93m'), ['✦✦', '██'], ['▗✦✦▖', '▌  ▐', '█▓▓█', '▀▀▀▀']);
+const sparkleArts = [
+  art(fixedColor(ESC + '[1;93m'), ['✦ ', ' ·'], ['  ✦ ', '    ', '✦   ', '   ·']),
+  art(fixedColor(ESC + '[97m'), [' ✧', '· '], ['·   ', '   ✧', '    ', ' ✦  ']),
+];
+for (const a of [chestOpenArt, ...sparkleArts]) {
   a.small = a.small.map((r) => Array.from(r));
   a.big = a.big.map((r) => Array.from(r));
 }
@@ -626,6 +1253,62 @@ function addReachableExit(m, sx, sy) {
   if (maxD > 0) m[best.y][best.x] = 'O';
 }
 
+// placeSpawnAndBoss : dans la plus grande zone accessible de l'étage, le boss
+// (qui garde le seul escalier) et le point d'arrivée sont placés aux deux bouts
+// les plus éloignés : on n'arrive jamais à côté du boss.
+function placeSpawnAndBoss(m, inside) {
+  const distances = (sx, sy) => {
+    const d = new Map([[key(sx, sy), 0]]);
+    const q = [[sx, sy]];
+    while (q.length) {
+      const [x, y] = q.shift();
+      for (const [dx, dy] of DIRS) {
+        const nx = x + dx, ny = y + dy;
+        if (!inBounds(m, nx, ny) || d.has(key(nx, ny)) || !passableCell(m[ny][nx])) continue;
+        d.set(key(nx, ny), d.get(key(x, y)) + 1);
+        q.push([nx, ny]);
+      }
+    }
+    return d;
+  };
+  // les escaliers d'origine disparaissent : le boss garde le seul escalier
+  for (const row of m) row.forEach((cell, x) => { if (cell === 'O') row[x] = ' '; });
+  // la zone la plus riche : pièces, coffres et ennemis (pas le vide extérieur)
+  const seen = new Set();
+  let best = null;
+  for (let y = 1; y < m.length - 1; y++) {
+    for (let x = 1; x < m[y].length - 1; x++) {
+      if (m[y][x] !== ' ' || seen.has(key(x, y))) continue;
+      const d = distances(x, y);
+      let score = 0;
+      for (const k of d.keys()) {
+        seen.add(k);
+        const cx = k % 1000, cy = Math.floor(k / 1000), cell = m[cy][cx];
+        score += (inside[cy][cx] ? 1 : 0) + (cell === 'C' || cell === '#' ? 1000 : 0);
+      }
+      if (!best || score > best.score) best = { x, y, score };
+    }
+  }
+  if (!best) return [1, 1, 0];
+  // case vide la plus éloignée de (x, y), dégagée autour si possible
+  const farthest = (x, y) => {
+    const d = distances(x, y);
+    let pick = null;
+    for (const [k, dist] of d) {
+      const cx = k % 1000, cy = Math.floor(k / 1000);
+      if (m[cy][cx] !== ' ') continue;
+      const score = dist + (clearAround(m, cx, cy, true) ? 1000 : 0);
+      if (!pick || score > pick.score) pick = { x: cx, y: cy, score };
+    }
+    return pick || { x, y };
+  };
+  const a = farthest(best.x, best.y); // un bout de la zone
+  const boss = farthest(a.x, a.y);    // l'autre bout : le boss
+  const spawn = farthest(boss.x, boss.y); // l'arrivée : le plus loin possible du boss
+  m[boss.y][boss.x] = tileFloorBoss;
+  return [spawn.x, spawn.y, distances(boss.x, boss.y).get(key(spawn.x, spawn.y)) || 0];
+}
+
 function placeShrine(m, inside, sx, sy) {
   const cells = reachableMapCells(m, sx, sy);
   let farthest = 0;
@@ -650,15 +1333,24 @@ class Game {
     this.checkX = x;
     this.checkY = y;
     this.over = false;
+    this.fx = new Map(); // animations : case -> motif affiché à la place de la case
+    this.labels = [];    // textes flottants au-dessus de la carte
+    this.view = null;    // cadrage du dernier rendu
   }
 
   static create() {
     if (c < dungeonFloors - 1) {
-      const mat = toGrid(DATA.maps[randInt(DATA.maps.length)]);
-      const inside = insideMask(mat);
-      decorateMap(mat, inside);
-      const [sx, sy] = findMapSpawn(mat, 'O');
-      if (!hasMapMarker(mat, 'O')) addReachableExit(mat, sx, sy);
+      // on tire une carte où le boss est loin de l'arrivée (au moins 60 pas)
+      let mat, inside, sx, sy;
+      for (let attempt = 0; attempt < 12; attempt++) {
+        mat = toGrid(DATA.maps[randInt(DATA.maps.length)]);
+        inside = insideMask(mat);
+        decorateMap(mat, inside);
+        let dist;
+        [sx, sy, dist] = placeSpawnAndBoss(mat, inside);
+        if (dist >= 60) break;
+      }
+      placeLegendarySecret(mat, inside, sx, sy, c + 1);
       placeShrine(mat, inside, sx, sy);
       return new Game(mat, sx, sy, inside);
     }
@@ -666,6 +1358,7 @@ class Game {
     const inside = insideMask(mat);
     decorateMap(mat, inside);
     const [sx, sy] = findMapSpawn(mat, 'D');
+    placeLegendarySecret(mat, inside, sx, sy, c + 1);
     placeShrine(mat, inside, sx, sy);
     return new Game(mat, sx, sy, inside);
   }
@@ -677,7 +1370,10 @@ class Game {
   }
 
   static restore(cp) {
-    return new Game(cloneMap(cp.gameMap), cp.x, cp.y, cp.inside);
+    const m = cloneMap(cp.gameMap);
+    // une arme déjà récupérée ne réapparaît pas sur son piédestal
+    for (const row of m) row.forEach((cell, x) => { if (LEGENDAIRES[cell] && ownsLegendary(LEGENDAIRES[cell].id)) row[x] = tilePedestalEmpty; });
+    return new Game(m, cp.x, cp.y, cp.inside.map((r) => [...r]));
   }
 
   lightShrine(x, y) {
@@ -706,6 +1402,7 @@ class Game {
       return ['█', themeColor()];
     }
     if (this.inside && this.inside[y][x]) return [(x + y) % 2 === 0 ? '░' : ' ', themeDim()];
+    if (this.room) return [' ', themeDim()]; // autour de la salle : le vide
     if ((gx * 7 + gy * 13) % 31 === 0) return ['.', themeDim()];
     return [' ', themeDim()];
   }
@@ -713,6 +1410,7 @@ class Game {
   renderTileLine(state, x, y, line, tileWidth, tileHeight) {
     let a = tileArts[this.Map[y][x]];
     if (x === this.PlayerX && y === this.PlayerY) a = playerArt;
+    if (this.fx.has(key(x, y))) a = this.fx.get(key(x, y));
     const pattern = a ? (tileWidth >= 3 ? a.big : a.small) : null;
     let s = '';
     for (let column = 0; column < tileWidth; column++) {
@@ -735,21 +1433,202 @@ class Game {
     const W = this.Map[0].length, H = this.Map.length;
     let tileSize = Math.max(2, Math.min(idiv(cols, W), idiv(rows, H)));
     if (tailleCase > 0) tileSize = tailleCase;
-    const vw = Math.max(1, idiv(cols, tileSize)), vh = Math.max(1, idiv(rows, tileSize));
+    let th = tileSize, tw = tileSize;
+    // salle légendaire : cases deux fois plus larges (carrées à l'écran) et salle centrée
+    if (this.room) { th = Math.max(1, Math.min(idiv(rows, H), idiv(cols, 2 * W))); tw = 2 * th; }
+    const vw = Math.max(1, idiv(cols, tw)), vh = Math.max(1, idiv(rows, th));
     const startX = Math.max(0, Math.min(this.PlayerX - idiv(vw, 2), W - vw));
     const startY = Math.max(0, Math.min(this.PlayerY - idiv(vh, 2), H - vh));
     const endY = Math.min(startY + vh, H);
+    const offX = this.room ? Math.max(0, idiv(cols - W * tw, 2)) : 0;
+    const offY = this.room ? Math.max(0, idiv(rows - H * th, 2)) : 0;
+    this.view = { startX, startY, tw, th, offX, offY };
+    for (let i = 0; i < offY; i++) Term.println('');
     for (let y = startY; y < endY; y++) {
-      for (let v = 0; v < tileSize; v++) {
+      for (let v = 0; v < th; v++) {
         const endX = Math.min(startX + vw, this.Map[y].length);
         const state = { current: '' };
-        let line = '';
-        for (let x = startX; x < endX; x++) line += this.renderTileLine(state, x, y, v, tileSize, tileSize);
+        let line = rep(' ', offX);
+        for (let x = startX; x < endX; x++) line += this.renderTileLine(state, x, y, v, tw, th);
         Term.println(line + uiReset);
       }
     }
+    for (let i = 0; i < rows - offY - (endY - startY) * th; i++) Term.println('');
     const r = Joueur.race;
-    Term.println(`${uiGreen} ${heartsColored(playerLives())}${uiGreen} │ Étage ${c} │ PV ${r.sante}/${Math.max(r.santeMax, r.sante)} │ ${uiBrightGreen}${lastMsg}${uiReset}`);
+    for (const l of this.labels) {
+      const { row, col } = this.screenPos(l.x, l.y);
+      Term.overlay(row + l.dy, col - idiv(visibleLen(l.text), 2), l.text, l.bg || Term.bgColor);
+    }
+    Term.println(`${uiGreen} ${heartsColored(playerLives())}${uiGreen} │ Étage ${c} │ PV ${r.sante}/${Math.max(r.santeMax, r.sante)} │ ${godMode ? ESC + '[1;93mGOD MODE' + uiReset + uiGreen + ' │ ' : ''}${DIM}${uiGreen}Espace : menu${uiReset}${uiGreen} │ ${uiBrightGreen}${lastMsg}${uiReset}`);
+  }
+
+  // screenPos : case de l'écran au centre de la case (x, y) de la carte.
+  screenPos(x, y) {
+    const v = this.view || { startX: 0, startY: 0, tw: 2, th: 2, offX: 0, offY: 0 };
+    return { row: v.offY + (y - v.startY) * v.th + idiv(v.th - 1, 2), col: v.offX + (x - v.startX) * v.tw + idiv(v.tw, 2) };
+  }
+
+  async frame(ms) {
+    Term.show(() => this.Render(), true);
+    await sleep(ms);
+  }
+
+  // encounterFx : « ! » au-dessus du héros puis l'ennemi clignote avant le combat.
+  async encounterFx(nx, ny, boss) {
+    const base = tileArts[this.Map[ny][nx]];
+    const mark = boss ? ' !! ' : ' ! ';
+    this.labels = [{ x: this.PlayerX, y: this.PlayerY, dy: -2, text: ESC + '[1;97m' + mark, bg: '#c62828' }];
+    await this.frame(boss ? 420 : 300);
+    for (let i = 0; i < (boss ? 4 : 3); i++) {
+      this.fx.set(key(nx, ny), tinted(base, ESC + '[1;97m'));
+      await this.frame(65);
+      this.fx.delete(key(nx, ny));
+      await this.frame(65);
+    }
+    this.labels = [];
+    const center = this.screenPos(this.PlayerX, this.PlayerY);
+    return { center, under: () => this.Render() };
+  }
+
+  // chestFx : le coffre tremble, s'ouvre en scintillant et le butin s'envole.
+  async chestFx(nx, ny) {
+    const k = key(nx, ny);
+    const closed = tileArts.C;
+    for (let i = 0; i < 2; i++) {
+      this.fx.set(k, shifted(closed, 1));
+      await this.frame(60);
+      this.fx.set(k, shifted(closed, -1));
+      await this.frame(60);
+    }
+    this.fx.set(k, chestOpenArt);
+    const around = [];
+    for (let dy = -1; dy <= 1; dy++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        const x = nx + dx, y = ny + dy;
+        if ((dx || dy) && this.Map[y] && this.Map[y][x] === ' ' && !(x === this.PlayerX && y === this.PlayerY)) around.push(key(x, y));
+      }
+    }
+    for (let i = 0; i < 4; i++) {
+      for (const a of around) this.fx.set(a, sparkleArts[(i + a) % 2]);
+      await this.frame(90);
+    }
+    for (const a of around) this.fx.delete(a);
+    const loot = LootFromChest();
+    for (let f = 0; f < 7; f++) {
+      this.labels = [{ x: nx, y: ny, dy: -1 - f, text: loot.color + ' ' + loot.text + ' ' }];
+      await this.frame(f === 6 ? 450 : 80);
+    }
+    this.labels = [];
+    this.fx.delete(k);
+    Input.flush();
+  }
+
+  // stairsFx : le boss vaincu, l'escalier apparaît dans un scintillement
+  async stairsFx(x, y) {
+    this.Map[y][x] = 'O';
+    const around = [];
+    for (const [dx, dy] of [...DIRS, [1, 1], [-1, -1], [1, -1], [-1, 1]]) {
+      const ax = x + dx, ay = y + dy;
+      if (this.Map[ay] && this.Map[ay][ax] === ' ' && !(ax === this.PlayerX && ay === this.PlayerY)) around.push(key(ax, ay));
+    }
+    for (let i = 0; i < 5; i++) {
+      for (const a of around) this.fx.set(a, sparkleArts[(i + a) % 2]);
+      this.labels = [{ x, y, dy: -1 - Math.min(i, 3), text: ESC + '[1;96m ▼ ESCALIER ▼ ' }];
+      await this.frame(110);
+    }
+    for (const a of around) this.fx.delete(a);
+    this.labels = [];
+    lastMsg = "Le boss est vaincu : l'escalier vers l'étage suivant est apparu !";
+    Input.flush();
+  }
+
+  // secretFx : le mur fissuré tremble puis s'effondre, révélant le portail
+  async secretFx(x, y) {
+    const k = key(x, y);
+    const wall = tileArts[tileSecret];
+    for (let i = 0; i < 3; i++) {
+      this.fx.set(k, shifted(wall, 1)); await this.frame(60);
+      this.fx.set(k, shifted(wall, -1)); await this.frame(60);
+    }
+    for (const a of [tileArts[tileRubble], sparkleArts[0], sparkleArts[1]]) { this.fx.set(k, a); await this.frame(120); }
+    this.fx.delete(k);
+    this.Map[y][x] = tilePortal;
+    this.labels = [{ x, y, dy: -1, text: ESC + '[1;95m ✦ PASSAGE SECRET ✦ ' }];
+    await this.frame(700);
+    this.labels = [];
+    lastMsg = 'Le mur fissuré s\'effondre : un passage secret mène à une salle oubliée...';
+    Input.flush();
+  }
+
+  // legendaryFx : le piédestal s'illumine, des étincelles jaillissent, l'arme
+  // s'élève puis un éclair révèle l'arme obtenue.
+  async legendaryFx(nx, ny, tile) {
+    const l = LEGENDAIRES[tile];
+    const k = key(nx, ny);
+    const base = tileArts[tile];
+    const around = [];
+    for (let dy = -2; dy <= 2; dy++) {
+      for (let dx = -2; dx <= 2; dx++) {
+        const x = nx + dx, y = ny + dy;
+        if (!(dx || dy) || (x === this.PlayerX && y === this.PlayerY) || !this.Map[y]) continue;
+        const cell = this.Map[y][x];
+        if (cell === ' ' || cell === tileCarpet || cell === tileGrass) around.push(key(x, y));
+      }
+    }
+    // 1. le piédestal pulse
+    const glow = [ESC + '[1;97m', l.color, ESC + '[1;93m', l.color];
+    for (let i = 0; i < 8; i++) {
+      this.fx.set(k, tinted(base, glow[i % glow.length]));
+      await this.frame(85);
+    }
+    // 2. étincelles tout autour
+    for (let i = 0; i < 6; i++) {
+      for (const a of around) this.fx.set(a, sparkleArts[(i + a) % 2]);
+      this.fx.set(k, tinted(base, glow[i % 2 ? 0 : 2]));
+      await this.frame(90);
+    }
+    for (const a of around) this.fx.delete(a);
+    // 3. l'arme s'élève au-dessus du piédestal
+    this.Map[ny][nx] = tilePedestalEmpty;
+    this.fx.delete(k);
+    for (let f = 0; f < 6; f++) {
+      this.labels = [{ x: nx, y: ny, dy: -1 - f, text: l.color + ' ✦ ' + l.nom.toUpperCase() + ' ✦ ' }];
+      await this.frame(f === 5 ? 400 : 110);
+    }
+    this.labels = [];
+    // 4. éclair
+    for (const shade of [ESC + '[97m█', ESC + '[1;93m▓', l.color + '▒', l.color + '░']) {
+      Term.show(() => {
+        this.Render();
+        const [cols, rows] = termSize();
+        const line = shade.replace(/[█▓▒░]$/, (m) => rep(m, cols));
+        for (let i = 0; i < rows; i++) Term.overlay(i, 0, line);
+      }, true);
+      await sleep(60);
+    }
+    // 5. l'arme est obtenue et équipée
+    Joueur.legendaires = Joueur.legendaires || [];
+    if (!Joueur.legendaires.includes(l.id)) Joueur.legendaires.push(l.id);
+    const previous = Joueur.legendaireEquipe ? legendaryById(Joueur.legendaireEquipe) : null;
+    if (!previous || previous.bonus < l.bonus) Joueur.legendaireEquipe = l.id;
+    const equipped = Joueur.legendaireEquipe === l.id;
+    lastMsg = `Tu obtiens ${l.nom} !`;
+    Input.flush();
+    // fenêtre « arme mythique », animée jusqu'à ce qu'on appuie sur Entrée
+    const total = rlen(l.histoire) + 4;
+    let keyP = getKey();
+    for (let f = 0; ; f++) {
+      const reveal = Math.min(total + 10, f * 6);
+      Term.show(() => { this.Render(); overlayPanel(legendCard(l, f, reveal, equipped)); }, true);
+      const k2 = await Promise.race([keyP, sleep(90).then(() => null)]);
+      if (!k2) continue;
+      if (k2.key === 'enter' || k2.key === 'esc') {
+        if (f * 6 < total) { f = Math.ceil(total / 6); keyP = getKey(); continue; } // 1er appui : tout afficher
+        break;
+      }
+      keyP = getKey();
+    }
+    Input.flush();
   }
 
   // TryMove renvoie true quand l'étage est terminé (escalier ou boss vaincu).
@@ -757,23 +1636,44 @@ class Game {
     const nx = this.PlayerX + dx, ny = this.PlayerY + dy;
     if (!inBounds(this.Map, nx, ny)) return false;
     const cell = this.Map[ny][nx];
-    if (cell === ' ' || cell === tileShrineLit) { this.PlayerX = nx; this.PlayerY = ny; return false; }
+    if (cell === ' ' || cell === tileShrineLit || cell === tileCarpet || cell === tileGrass) {
+      this.PlayerX = nx; this.PlayerY = ny;
+      return false;
+    }
+    if (cell === tilePortal) {
+      const tile = legendaryTileForFloor(c);
+      if (tile) this.enterRoom = tile;
+      else lastMsg = 'Le portail est éteint.';
+      return false;
+    }
+    if (cell === tileExit) { this.exitRoom = true; return false; }
+    if (LEGENDAIRES[cell]) { await this.legendaryFx(nx, ny, cell); return false; }
+    if (cell === tilePedestalEmpty) { lastMsg = 'Le piédestal est vide.'; return false; }
     if (cell === tileShrine) { this.lightShrine(nx, ny); return false; }
     if (cell === '#') {
-      const res = await Combats();
+      const res = await Combats(await this.encounterFx(nx, ny, false));
       if (res === 'lose') this.respawn();
       if (res === 'win') { this.Map[ny][nx] = ' '; this.PlayerX = nx; this.PlayerY = ny; }
       return false;
     }
+    if (cell === tileFloorBoss) {
+      const fx = await this.encounterFx(nx, ny, true);
+      const res = await CombatsFloorBoss(fx);
+      if (res === 'lose') this.respawn();
+      if (res === 'win') await this.stairsFx(nx, ny);
+      return false;
+    }
+    if (cell === tileSecret) { await this.secretFx(nx, ny); return false; }
     if (cell === 'D' || cell === 'P') {
-      const res = cell === 'D' ? await Combatsboss() : await Combatsarene();
+      const fx = await this.encounterFx(nx, ny, true);
+      const res = cell === 'D' ? await Combatsboss(fx) : await Combatsarene(fx);
       if (res === 'lose') this.respawn();
       if (res === 'win') { await Fin(); return true; }
       return false;
     }
     if (cell === 'O') return true;
     if (cell === 'C') {
-      LootFromChest();
+      await this.chestFx(nx, ny);
       this.Map[ny][nx] = ' ';
       this.PlayerX = nx;
       this.PlayerY = ny;
@@ -789,14 +1689,117 @@ function LootFromChest() {
     const n = randInt(16) + 10;
     lastMsg = `Vous trouvez ${n} pièces d'argent dans le coffre !`;
     inv.argent += n;
-  } else {
-    inv[choice] = (inv[choice] || 0) + 1;
-    lastMsg = `Tu obtiens ${choice} (quantité : ${inv[choice]}).`;
+    return { text: `+${n} pièces`, color: ESC + '[1;93m' };
   }
+  inv[choice] = (inv[choice] || 0) + 1;
+  lastMsg = `Tu obtiens ${choice} (quantité : ${inv[choice]}).`;
+  const color = choice === 'potion de soin' ? ESC + '[1;91m' : choice === 'potion de mana' ? ESC + '[1;94m' : ESC + '[1;97m';
+  return { text: `+1 ${choice}`, color };
+}
+
+// =====================================================================
+// Sauvegarde (stockée dans le navigateur)
+// =====================================================================
+const SAVE_KEY = 'abyssfall.sauvegarde.v1';
+
+function readSave() {
+  try {
+    const raw = localStorage.getItem(SAVE_KEY);
+    const data = raw ? JSON.parse(raw) : null;
+    return data && data.joueur && data.checkpoint ? data : null;
+  } catch (e) { return null; }
+}
+
+// writeSave : enregistre le personnage et sa position exacte dans le puits
+function writeSave(game) {
+  const data = {
+    version: 1,
+    date: new Date().toISOString(),
+    joueur: Joueur,
+    classe: ClasseChoisie,
+    race: RaceChoisie,
+    godMode,
+    checkpoint: { floor: c, gameMap: game.Map, inside: game.inside, x: game.PlayerX, y: game.PlayerY },
+  };
+  try { localStorage.setItem(SAVE_KEY, JSON.stringify(data)); return true; } catch (e) { return false; }
+}
+
+function loadSave(data) {
+  Joueur = data.joueur;
+  Joueur.legendaires = Joueur.legendaires || [];
+  ClasseChoisie = data.classe;
+  RaceChoisie = data.race;
+  godMode = !!data.godMode;
+  savedCheckpoint = data.checkpoint; // le puits reprend à l'endroit sauvegardé
+}
+
+const saveDate = (iso) => {
+  const d = new Date(iso);
+  const p = (n) => String(n).padStart(2, '0');
+  return `${p(d.getDate())}/${p(d.getMonth() + 1)} à ${p(d.getHours())}h${p(d.getMinutes())}`;
+};
+const saveSummary = (data) => `${data.joueur.prenom}, ${data.classe} ${data.race} niv. ${data.joueur.race.level}, étage ${data.checkpoint.floor}/${dungeonFloors}`;
+
+// pauseMenu : menu de la touche Espace sur la carte, par-dessus la carte.
+// Renvoie 'retour', 'village' ou 'menu'.
+async function pauseMenu(game, saveGame) {
+  const items = ['Retour', 'Village', 'Menu', 'Sauvegarde'];
+  const help = [
+    'Reprendre l\'exploration.',
+    'Remonter au village (le puits reprendra au dernier point de sauvegarde).',
+    "Revenir à l'écran-titre.",
+    'Enregistrer la partie à cet endroit précis.',
+  ];
+  let selected = 0;
+  let message = '';
+  for (;;) {
+    Term.show(() => {
+      game.Render();
+      const lines = [];
+      items.forEach((it, i) => {
+        const sel = i === selected;
+        lines.push(sel ? `${ESC}[1;97m▸ ${uiBrightGreen}${it}${uiReset}` : `  ${uiGreen}${it}${uiReset}`);
+      });
+      lines.push('', DIM + uiGreen + help[selected] + uiReset);
+      const save = readSave();
+      lines.push(DIM + uiGreen + (save ? `Dernière sauvegarde : ${saveDate(save.date)}` : 'Aucune sauvegarde pour le moment.') + uiReset);
+      if (message) lines.push('', message);
+      lines.push('', DIM + uiGreen + '↑/↓ choisir  •  Entrée valider  •  Espace / Échap / P fermer' + uiReset);
+      overlayPanel(dungeonPanel('P A U S E', lines, '', 44));
+    }, true);
+    const k = await getKey();
+    if (k.key === 'esc' || k.ch === ' ' || k.ch === 'p' || k.ch === 'P') return 'retour';
+    if (isUp(k)) { selected = cycle(selected, -1, items.length); message = ''; }
+    else if (isDown(k)) { selected = cycle(selected, 1, items.length); message = ''; }
+    else if (k.key === 'enter') {
+      if (selected === 0) return 'retour';
+      if (selected === 1) return 'village';
+      if (selected === 2) return 'menu';
+      message = writeSave(saveGame)
+        ? `${ESC}[1;93m✦ Partie sauvegardée !${uiReset}`
+        : `${ESC}[91mImpossible de sauvegarder (stockage du navigateur bloqué).${uiReset}`;
+    }
+  }
+}
+
+// portalFx : tourbillon violet qui recouvre (closing) ou dévoile l'écran.
+async function portalFx(game, closing) {
+  const shades = ['░', '▒', '▓', '█'];
+  const seq = closing ? shades : [...shades].reverse();
+  for (const sh of seq) {
+    Term.show(() => {
+      game.Render();
+      const [cols, rows] = termSize();
+      for (let i = 0; i < rows; i++) Term.overlay(i, 0, ESC + '[35m' + rep(sh, cols));
+    }, true);
+    await sleep(55);
+  }
+  Input.flush();
 }
 
 async function Deplacement() {
   c = 0;
+  let parentGame = null; // étage quitté pour une salle légendaire
   let resume = savedCheckpoint;
   for (;;) {
     let game;
@@ -813,24 +1816,49 @@ async function Deplacement() {
         ? "Dernier étage : l'antre du dragon. Point de sauvegarde enregistré."
         : `Étage ${c} : point de sauvegarde enregistré.`;
     }
-    Term.show(() => game.Render());
+    Term.show(() => game.Render(), true);
 
     for (;;) {
       const k = await getKey();
       let advanced = false;
-      if (k.key === 'esc') return;
-      if (isUp(k)) advanced = await game.TryMove(0, -1);
+      if (k.ch === ' ' || k.key === 'esc' || k.ch === 'p' || k.ch === 'P') {
+        // dans une salle légendaire, on sauvegarde la position sur l'étage
+        const choice = await pauseMenu(game, parentGame || game);
+        if (choice === 'village') return 'village';
+        if (choice === 'menu') return 'menu';
+      }
+      else if (isUp(k)) advanced = await game.TryMove(0, -1);
       else if (isDown(k)) advanced = await game.TryMove(0, 1);
       else if (isLeft(k)) advanced = await game.TryMove(-1, 0);
       else if (isRight(k)) advanced = await game.TryMove(1, 0);
       else if (k.ch === 'r' || k.ch === 'R') await affichestat();
+      else if (isInventoryKey(k)) await Inventaire(() => game.Render(), true);
 
       if (game.over) { await gameOver(); return; }
+      // portail : on entre dans la salle de l'arme légendaire, puis on en ressort
+      if (game.enterRoom) {
+        const tile = game.enterRoom;
+        game.enterRoom = null;
+        await portalFx(game, true);
+        parentGame = game;
+        game = buildLegendaryRoom(tile);
+        lastMsg = ownsLegendary(LEGENDAIRES[tile].id)
+          ? `${LEGENDAIRES[tile].salle} : le piédestal est vide.`
+          : `${LEGENDAIRES[tile].salle} : une arme légendaire repose ici...`;
+        await portalFx(game, false);
+      } else if (game.exitRoom && parentGame) {
+        game.exitRoom = false;
+        await portalFx(game, true);
+        game = parentGame;
+        parentGame = null;
+        lastMsg = `Tu reviens à l'étage ${c}.`;
+        await portalFx(game, false);
+      }
       if (advanced) {
         if (c >= dungeonFloors) { savedCheckpoint = null; return; }
         break;
       }
-      Term.show(() => game.Render());
+      Term.show(() => game.Render(), true);
     }
   }
 }
@@ -848,11 +1876,18 @@ const enemyInfos = {
   bandit: { title: 'Bandit', intro: 'Un bandit te barre la route !', moves: ["coup d'épée"], sprite: S.bandit },
   dragon: { title: 'Dragon', intro: 'Le dragon des abysses rugit !', moves: ['souffle de feu', 'bourasque des aile', 'coup de queue'], sprite: S.dragon },
   pingouin: { title: 'Maman pingouin', intro: 'Maman pingouin protège son nid !', moves: ['charge', 'calin'], sprite: S.pingouin },
+  // boss d'étage
+  'roi gobelin': { title: 'Roi Gobelin', intro: 'Le Roi Gobelin garde l\'escalier !', moves: ['coup de dague', 'charge'], sprite: S.gobelin },
+  'seigneur squelette': { title: 'Seigneur Squelette', intro: 'Le Seigneur Squelette se dresse devant l\'escalier !', moves: ["Coup d'os", 'intimidation'], sprite: S.squelette },
+  'vampire ancien': { title: 'Vampire Ancien', intro: "Le Vampire Ancien s'éveille de son sommeil millénaire !", moves: ['morsure', 'bourasque des aile'], sprite: S.vampire },
+  'seigneur bandit': { title: 'Seigneur Bandit', intro: 'Le Seigneur Bandit et sa lame barrent la descente !', moves: ["coup d'épée", 'intimidation', 'charge'], sprite: S.bandit },
 };
+const floorBosses = ['roi gobelin', 'seigneur squelette', 'vampire ancien', 'seigneur bandit'];
 
-const Combats = () => runBattle(listEnnemis[randInt(listEnnemis.length)], true);
-const Combatsboss = () => runBattle('dragon', false);
-const Combatsarene = () => runBattle('pingouin', false);
+const Combats = (fx) => runBattle(listEnnemis[randInt(listEnnemis.length)], true, fx);
+const Combatsboss = (fx) => runBattle('dragon', false, fx);
+const Combatsarene = (fx) => runBattle('pingouin', false, fx);
+const CombatsFloorBoss = (fx) => runBattle(floorBosses[clamp(c - 1, 0, floorBosses.length - 1)], false, fx);
 
 const cmdAttack = 0, cmdMagic = 1, cmdItems = 2, cmdFlee = 3;
 const commandNames = ['Attaque', 'Magie', 'Objets', 'Fuir'];
@@ -903,7 +1938,15 @@ function applyEffects(move, target, poison, who, resist) {
   return msgs;
 }
 
-const battleWidth = 76, leftColumn = 36, rightColumn = battleWidth - leftColumn, menuColumn = 18;
+// l'écran de combat s'élargit avec la fenêtre (76 colonnes au minimum)
+let battleWidth = 76, leftColumn = 36, rightColumn = battleWidth - leftColumn;
+const menuColumn = 18;
+function setBattleLayout() {
+  const [cols] = termSize();
+  battleWidth = clamp(cols - 4, 76, 150);
+  leftColumn = Math.round((battleWidth * 36) / 76);
+  rightColumn = battleWidth - leftColumn;
+}
 const padVisible = (s, w) => s + uiReset + uiGreen + rep(' ', w - visibleLen(s));
 const centerVisible = (s, w) => padVisible(rep(' ', idiv(w - visibleLen(s), 2)) + s, w);
 const paint = (code, text) => code + text + uiReset + uiGreen;
@@ -949,17 +1992,19 @@ function halfBlockArt(grid, width) {
   return out;
 }
 
-function spriteLines(artStr, compact, hidden) {
+// zoom < 1 : demi-blocs compacts ; sinon le sprite est agrandi du facteur zoom
+function spriteLines(artStr, zoom, hidden) {
   const grid = trimNL(artStr).split('\n');
   let width = 0;
   for (const l of grid) width = Math.max(width, rlen(l));
-  let lines = compact ? halfBlockArt(grid, width) : renderPixelArt(grid, width, 2 * width, grid.length).split('\n');
+  let lines = zoom < 1 ? halfBlockArt(grid, width)
+    : renderPixelArt(grid, width, Math.round(2 * width * zoom), Math.round(grid.length * zoom)).split('\n');
   if (hidden) lines = lines.map(() => '');
   return lines;
 }
 
 function frame(lines) {
-  const title = ' A B Y S S   F A L L  /  C O M B A T ';
+  const title = ' C O M B A T ';
   const side = idiv(battleWidth - rlen(title), 2);
   let out = uiGreen + '╔' + rep('═', side) + title + rep('═', battleWidth - side - rlen(title)) + '╗\n';
   let split = false;
@@ -998,6 +2043,7 @@ class Battle {
     this.more = false;
     this.hideEnemy = false;
     this.hidePlayer = false;
+    this.reveal = Infinity;
   }
 
   get playerName() { return Joueur.prenom || 'Héros'; }
@@ -1072,7 +2118,8 @@ class Battle {
   }
 
   async playerAction(name, spell) {
-    const [cost] = lookupStat(consoagicetat, name);
+    let [cost] = lookupStat(consoagicetat, name);
+    if (godMode) cost = 0;
     if (cost > this.player.mana) { await this.say(`Pas assez de PM pour ${name} (${cost} PM).`); return false; }
     this.player.mana -= cost;
     const msgs = [`${this.playerName} utilise ${name} !`];
@@ -1112,6 +2159,7 @@ class Battle {
     if (await this.tickPoison(this.enemyPoison, this.enemy, this.info.title) && this.enemy.sante <= 0) return;
     const move = this.info.moves[randInt(this.info.moves.length)];
     const msgs = [`${this.info.title} utilise ${move} !`];
+    if (godMode) { await this.say(...msgs, 'Le coup ricoche sur toi. GOD MODE : aucun dégât.'); return; }
     if (missed(this.enemy.agilite, this.player.agilite)) { await this.say(...msgs, 'Tu esquives !'); return; }
     const power = movePower(move);
     if (power > 0) {
@@ -1152,7 +2200,9 @@ class Battle {
     this.restoreBuffs();
     this.player.sante = this.player.santeMax;
     this.player.mana = this.player.manaMax;
+    const before = playerLives();
     const lives = loseLife();
+    await lifeLostFx(before, lives);
     if (lives === 0) { await this.say("Tu t'effondres...", "Tu n'as plus aucune vie."); return; }
     await this.say("Tu t'effondres...", `Tu perds une vie. Vies restantes : ${heartsColored(lives)}`, 'Tu reprends au dernier point de sauvegarde.');
   }
@@ -1176,25 +2226,28 @@ class Battle {
     return `${padR(name, 18)} ${moveEffect(name)}`;
   }
 
-  screen(compact) {
+  screen(zoom) {
     let enemyStatus = paint(uiBrightGreen, this.info.title.toUpperCase());
     if (this.enemyPoison.turns > 0) enemyStatus += '  ' + paint(ESC + '[95m', 'AFFAIBLI');
     const e = this.enemy;
     const enemyBox = infoBox(leftColumn - 2, enemyStatus,
-      `PV ${statBar(e.sante, this.enemyMax, 16, hpColor(e.sante, this.enemyMax))} ${padL(Math.max(0, e.sante), 3)}/${this.enemyMax}`);
+      `PV ${statBar(e.sante, this.enemyMax, leftColumn - 20, hpColor(e.sante, this.enemyMax))} ${padL(Math.max(0, e.sante), 3)}/${this.enemyMax}`);
 
     const p = this.player;
     let header = `${paint(uiBrightGreen, this.playerName.toUpperCase())}  ${ClasseChoisie}`;
+    if (godMode) header += ' ' + paint(ESC + '[1;93m', 'GOD');
     header = padVisible(header, rightColumn - 12) + `Nv ${p.level}`;
     if (this.playerPoison.turns > 0) header += ' ' + paint(ESC + '[95m', '☠');
     const playerBox = infoBox(rightColumn - 2, header,
-      `PV ${statBar(p.sante, p.santeMax, 20, hpColor(p.sante, p.santeMax))} ${padL(Math.max(0, p.sante), 3)}/${p.santeMax}`,
-      `PM ${statBar(p.mana, p.manaMax, 20, ESC + '[94m')} ${padL(p.mana, 3)}/${p.manaMax}`,
-      `XP ${statBar(p.xp % xpPerLevel, xpPerLevel, 20, ESC + '[96m')} ${padL(p.xp % xpPerLevel, 3)}/${xpPerLevel}`,
+      `PV ${statBar(p.sante, p.santeMax, rightColumn - 20, hpColor(p.sante, p.santeMax))} ${padL(Math.max(0, p.sante), 3)}/${p.santeMax}`,
+      `PM ${statBar(p.mana, p.manaMax, rightColumn - 20, ESC + '[94m')} ${padL(p.mana, 3)}/${p.manaMax}`,
+      `XP ${statBar(p.xp % xpPerLevel, xpPerLevel, rightColumn - 20, ESC + '[96m')} ${padL(p.xp % xpPerLevel, 3)}/${xpPerLevel}`,
       'Vies ' + heartsColored(playerLives()));
 
-    const enemySprite = spriteLines(this.info.sprite, compact, this.hideEnemy);
-    const heroSprite = spriteLines(this.heroSprite(), compact, this.hidePlayer);
+    const rv = zoom < 1 ? this.reveal / 2 : this.reveal * zoom;
+    const enemySprite = spriteLines(this.info.sprite, zoom, this.hideEnemy).map((l, i) => (i < rv ? l : ''));
+    const heroFull = spriteLines(this.heroSprite(), zoom, this.hidePlayer);
+    const heroSprite = heroFull.map((l, i) => (i >= heroFull.length - rv ? l : ''));
     const height = Math.max(enemySprite.length + playerBox.length, enemyBox.length + 1 + heroSprite.length);
     const left = Array(height).fill(''), right = Array(height).fill('');
     enemyBox.forEach((l, i) => { left[i] = ' ' + l; });
@@ -1232,10 +2285,21 @@ class Battle {
   render() {
     Term.show(() => {
       const [, rows] = termSize();
-      let lines = this.screen(false);
-      if (lines.length + 2 > rows) lines = this.screen(true);
+      setBattleLayout();
+      // plus grand zoom des sprites qui tient dans la fenêtre
+      const spriteWidth = (art) => Math.max(...trimNL(art).split('\n').map(rlen));
+      const fits = (z) => z === 1 || (2 * spriteWidth(this.info.sprite) * z <= rightColumn - 2
+        && 2 * spriteWidth(this.heroSprite()) * z <= leftColumn - 2);
+      let lines = null;
+      for (const z of [3, 2.5, 2, 1.75, 1.5, 1.25, 1]) {
+        if (!fits(z)) continue;
+        lines = this.screen(z);
+        if (lines.length + 2 <= rows) break;
+        lines = null;
+      }
+      if (!lines) lines = this.screen(0.5);
       printCentered(0, frame(lines));
-    });
+    }, true);
   }
 
   async say(...lines) {
@@ -1259,19 +2323,42 @@ class Battle {
   }
 }
 
-async function battleTransition() {
-  for (const shade of ['░', '▒', '▓', '█', '▓', '▒', '░']) {
+// battleTransition : l'écran se referme en cercle autour du héros, éclair, puis
+// balayage avant le combat.
+async function battleTransition(fx) {
+  Term.setLarge(true);
+  const [cols, rows] = termSize();
+  const cx = fx ? fx.center.col : cols / 2, cy = fx ? fx.center.row : rows / 2;
+  const maxR = Math.hypot(Math.max(cx, cols - cx), 2 * Math.max(cy, rows - cy)) + 1;
+  const steps = 14;
+  for (let f = 1; f <= steps; f++) {
+    const r = maxR * (1 - (f / steps) ** 1.4);
     Term.show(() => {
-      const [cols, rows] = termSize();
-      const line = rep(shade, cols);
-      for (let i = 0; i < rows; i++) Term.println(uiGreen + line);
-    });
-    await sleep(40);
+      if (fx) fx.under();
+      for (let row = 0; row < rows; row++) {
+        // demi-largeur du cercle sur cette ligne (les cases sont deux fois plus hautes que larges)
+        const dy = 2 * (row + 0.5 - cy);
+        const half = r * r - dy * dy;
+        const w = half > 0 ? Math.sqrt(half) : -1;
+        const a = Math.max(0, Math.floor(cx - w)), b = Math.min(cols, Math.ceil(cx + w));
+        if (w < 0) { Term.overlay(row, 0, uiGreen + rep('█', cols)); continue; }
+        if (a > 0) Term.overlay(row, 0, uiGreen + rep('█', a - 1) + '▓');
+        if (b < cols) Term.overlay(row, b, uiGreen + '▓' + rep('█', cols - b - 1));
+      }
+    }, true);
+    await sleep(28);
+  }
+  for (const shade of [ESC + '[97m█', uiBrightGreen + '▓', uiGreen + '▒', uiGreen + '░']) {
+    Term.show(() => {
+      const line = shade.replace(/[█▓▒░]$/, (m) => rep(m, cols));
+      for (let i = 0; i < rows; i++) Term.println(line);
+    }, true);
+    await sleep(45);
   }
   Input.flush();
 }
 
-async function runBattle(name, canFlee) {
+async function runBattle(name, canFlee, fx) {
   const info = enemyInfos[name], stats = dicoennemis[name];
   if (!info || !stats || !Joueur) return 'lose';
   const race = Joueur.race;
@@ -1279,7 +2366,15 @@ async function runBattle(name, canFlee) {
   race.santeMax = Math.max(race.santeMax, race.sante);
   race.manaMax = Math.max(race.manaMax, race.mana);
 
-  await battleTransition();
+  await battleTransition(fx);
+  // apparition : l'ennemi se dessine de haut en bas, le héros de bas en haut
+  for (let r = 0; r <= 16; r += 2) {
+    b.reveal = r;
+    b.render();
+    await sleep(35);
+  }
+  b.reveal = Infinity;
+  Input.flush();
   await b.say(info.intro);
 
   let playerFirst = race.agilite > b.enemy.agilite;
@@ -1381,8 +2476,10 @@ async function menuSelect(title, items, footer, minWidth, details) {
 }
 
 async function CreationPerso() {
-  const prenom = await AskPseudo();
+  let prenom = await AskPseudo();
   if (!prenom) return;
+  const god = prenom.toLowerCase() === 'supermax';
+  if (god) prenom = 'SuperMax';
   const footer = '↑/↓ ou Z/S : naviguer  •  Entrée : choisir  •  Échap : retour au menu';
   const classNames = ['Guerrier', 'Roublard', 'Archer'];
   const ci = await menuSelect('Choisis ta CLASSE', classNames, footer, largeWidth, (sel) => {
@@ -1410,7 +2507,15 @@ async function CreationPerso() {
     inventaire: clone(INVENTAIRES[ClasseChoisie]),
     equip: { [cl.arme]: 1, [cl.armure]: 1 },
     vies: startLives,
+    legendaires: [],       // armes légendaires récupérées (id)
+    legendaireEquipe: null, // arme légendaire équipée (id)
   };
+  godMode = god;
+  if (god) {
+    Joueur.inventaire.argent = 99999;
+    Joueur.inventaire['potion de soin'] = 99;
+    Joueur.inventaire['potion de mana'] = 99;
+  }
   Term.show(() => printCentered(0, gamePanel('Fiche personnage', [...characterSheet(), '', 'Appuie sur une touche pour continuer.'], largeWidth)));
   await getKey();
 }
@@ -1418,17 +2523,21 @@ async function CreationPerso() {
 // =====================================================================
 // Village (affichestat.go)
 // =====================================================================
-async function pause(title, text, drawFn) {
-  Term.show(() => drawFn(gamePanel(title, [text, '', 'Appuie sur une touche pour continuer.'], normalWidth)));
+async function pause(title, text, drawFn, mode = false) {
+  Term.show(() => drawFn(gamePanel(title, [text, '', 'Appuie sur une touche pour continuer.'], normalWidth)), mode);
   await getKey();
 }
+
+// la page village réduit la taille du texte pour que le dessin (145 colonnes)
+// et le menu tiennent toujours en entier
+const villageFit = { cols: 149, rows: 40 };
 
 async function Village() {
   const items = ['Forge', 'Marchand', 'Puits', 'Revenir au menu'];
   let selected = 0;
   let message = '';
   for (;;) {
-    Term.show(() => {
+    const drawVillage = () => {
       const r = Joueur.race;
       const details = [
         `Vies : ${heartsText(playerLives())}   PV : ${r.sante}/${Math.max(r.santeMax, r.sante)}`,
@@ -1436,24 +2545,27 @@ async function Village() {
       ];
       if (savedCheckpoint) details.push(`Puits : sauvegarde à l'étage ${savedCheckpoint.floor}/${dungeonFloors}`);
       if (message) details.push('', message);
-      printScene(S.hub, gameMenu('Village', details, items, selected, '↑/↓ ou Z/S : naviguer  •  Entrée : entrer  •  Échap : menu', normalWidth));
-    });
+      printScene(S.hub, gameMenu('Village', details, items, selected, '↑/↓ ou Z/S : naviguer  •  Entrée : entrer  •  I : inventaire  •  Échap : menu', normalWidth));
+    };
+    Term.show(drawVillage, villageFit);
     const k = await getKey();
     if (k.key === 'esc') return;
-    if (isUp(k)) selected = cycle(selected, -1, items.length);
+    if (isInventoryKey(k)) await Inventaire(drawVillage, villageFit);
+    else if (isUp(k)) selected = cycle(selected, -1, items.length);
     else if (isDown(k)) selected = cycle(selected, 1, items.length);
     else if (k.key === 'enter') {
       if (selected === 0) {
-        await pause('La forge', 'Le forgeron attise les braises.', (p) => printPixelScene(S.forge, p));
+        await pause('La forge', 'Le forgeron attise les braises.', (p) => printPixelScene(S.forge, p), shopFit);
         await Amelioration();
       } else if (selected === 1) {
-        await pause('Le marchand', "Le marchand t'accueille dans sa boutique.", (p) => printScene(S.marchand, p));
+        await pause('Le marchand', "Le marchand t'accueille dans sa boutique.", (p) => printPixelScene(marchandPixelArt, p), shopFit);
         await Marchand();
       } else if (selected === 2) {
         await pause('Le puits', 'Tu descends dans le puits des abysses.', (p) => printCentered(0, p));
-        await Deplacement();
+        const res = await Deplacement();
         if (!Joueur) return;
         healPlayer();
+        if (res === 'menu') return;
         message = 'Tu te reposes au village : PV et PM restaurés.';
       } else {
         return;
@@ -1497,11 +2609,14 @@ async function Options() {
       Term.show(() => printCentered(0, gamePanel('Commandes', [
         'Menus : ↑/↓ ou Z/S, Entrée pour valider',
         'Carte : flèches ou Z/Q/S/D (W/A aussi)',
-        'R : fiche du personnage    Échap : retour / quitter',
+        'R : fiche    I : inventaire    Espace / Échap / P : menu pause',
+        'Échap : retour / quitter',
         '',
         'Sur la carte :',
         '  personnage blanc : toi      losange rouge : ennemi',
         '  bloc jaune : coffre         escalier cyan : étage suivant',
+        '  couronne rouge : boss d\'étage (vaincu, il libère l\'escalier)',
+        '  mur fissuré : il cache peut-être quelque chose...',
         '  flamme : point de sauvegarde (à allumer en marchant dessus)',
         '  monstre violet : le dragon, au dernier étage',
         '',
@@ -1519,8 +2634,9 @@ async function Options() {
 // Écran-titre (hub_art.go)
 // =====================================================================
 async function Accueil() {
-  const items = ['Lancer le jeu', 'Options', 'Quitter'];
-  const title = () => uiGreen + trimNL(S.title) + uiReset;
+  let items = ['Lancer le jeu', 'Options', 'Quitter'];
+  // le logo en pixel art, sans la ligne « A B Y S S   F A L L » en dessous
+  const title = () => uiGreen + trimNL(trimNL(S.title).split('\n').filter((l) => !l.includes('A B Y S S')).join('\n')) + uiReset;
   if (!Joueur) {
     Term.show(() => printCentered(0, title(), '', uiGreen + "Appuie sur n'importe quelle touche..." + uiReset));
     await sleep(120);
@@ -1530,22 +2646,29 @@ async function Accueil() {
   }
   let selected = 0;
   for (;;) {
+    const save = readSave();
+    items = items.filter((it) => it !== 'Charger la partie');
+    if (save) items.splice(Joueur ? 1 : 0, 0, 'Charger la partie');
+    if (!Joueur && save && items[1] === 'Lancer le jeu') items[1] = 'Nouvelle partie';
+    selected = clamp(selected, 0, items.length - 1);
+    const details = save ? [`Sauvegarde : ${saveSummary(save)}`, `Enregistrée le ${saveDate(save.date)}`] : null;
     Term.show(() => printCentered(0, title(), '',
-      gameMenu('Choisis ton destin', null, items, selected, '↑/↓ ou Z/S : naviguer  •  Entrée : choisir  •  Échap : quitter', largeWidth)));
+      gameMenu('Choisis ton destin', details, items, selected, '↑/↓ ou Z/S : naviguer  •  Entrée : choisir  •  Échap : quitter', largeWidth)));
     const k = await getKey();
     if (k.key === 'esc') return 'quitter';
     if (isUp(k)) selected = cycle(selected, -1, items.length);
     else if (isDown(k)) selected = cycle(selected, 1, items.length);
     else if (k.key === 'enter') {
-      if (selected === 0) {
-        if (!Joueur) {
-          await CreationPerso();
-          if (!Joueur) continue;
-        }
+      const choice = items[selected];
+      if (choice === 'Continuer') return 'lancer';
+      if (choice === 'Charger la partie') { loadSave(save); return 'lancer'; }
+      if (choice === 'Lancer le jeu' || choice === 'Nouvelle partie') {
+        await CreationPerso();
+        if (!Joueur) continue;
         return 'lancer';
       }
-      if (selected === 1) await Options();
-      if (selected === 2) return 'quitter';
+      if (choice === 'Options') await Options();
+      if (choice === 'Quitter') return 'quitter';
     }
   }
 }

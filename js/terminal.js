@@ -8,7 +8,10 @@ const Term = (() => {
   const ctx = canvas.getContext('2d');
   let cw = 8, ch = 16, cols = 100, rows = 30, dpr = 1;
   let lines = [];
+  let overlays = []; // textes posés par-dessus les lignes (animations)
   let painter = null;
+  let large = false; // grand format : carte et combat
+  let fit = null;     // format normal ajusté pour qu'au moins fit.cols × fit.rows cases tiennent
 
   const PALETTE = {
     30: '#000000', 31: '#cd3131', 32: '#3fbf4f', 33: '#c9a227', 34: '#3b6fe0',
@@ -26,8 +29,12 @@ const Term = (() => {
     const reserved = cs && cs.display !== 'none' && cs.position !== 'fixed' ? controls.offsetHeight : 0;
     const W = window.innerWidth;
     const H = Math.max(200, window.innerHeight - reserved);
-    // vise ~110 colonnes × ~36 lignes, des cases deux fois plus hautes que larges
-    cw = Math.max(5, Math.min(12, Math.floor(Math.min(W / 110, H / 72))));
+    // cases deux fois plus hautes que larges. Format normal (menus) : ~110 × 36,
+    // cases de 12 px au plus. Grand format (carte, combat) : ~96 × 32 et les cases
+    // grossissent avec la fenêtre pour occuper tout l'écran.
+    cw = large
+      ? Math.max(5, Math.min(28, Math.floor(Math.min(W / 96, H / 64))))
+      : Math.max(fit ? 3 : 5, Math.min(12, Math.floor(Math.min(W / Math.max(110, fit ? fit.cols : 0), H / (2 * Math.max(36, fit ? fit.rows : 0))))));
     ch = cw * 2;
     cols = Math.max(40, Math.floor(W / cw));
     rows = Math.max(15, Math.floor(H / ch));
@@ -144,6 +151,28 @@ const Term = (() => {
     ctx.restore();
   }
 
+  // drawLine dessine une ligne (avec codes ANSI) à partir de la colonne col0 ;
+  // bg remplit le fond de chaque case (étiquettes posées par-dessus l'écran).
+  const sgrRe = /\x1b\[([0-9;]*)m/y;
+  function drawLine(line, row, col0, state, bg) {
+    let col = col0, i = 0;
+    while (i < line.length) {
+      if (line.charCodeAt(i) === 27) {
+        sgrRe.lastIndex = i;
+        const m = sgrRe.exec(line);
+        if (m) { applySgr(state, m[1]); i = sgrRe.lastIndex; continue; }
+      }
+      const c = String.fromCodePoint(line.codePointAt(i));
+      i += c.length;
+      if (row >= 0 && row < rows && col >= 0 && col < cols) {
+        if (bg) { ctx.globalAlpha = 1; ctx.fillStyle = bg; ctx.fillRect(col * cw, row * ch, cw, ch); }
+        ctx.globalAlpha = state.dim ? 0.5 : 1;
+        drawCell(c, col * cw, row * ch, state.fg ? PALETTE[state.fg] : DEFAULT_FG, state.bold);
+      }
+      col++;
+    }
+  }
+
   function draw() {
     ctx.globalAlpha = 1;
     ctx.fillStyle = getComputedStyle(document.body).getPropertyValue('--bg').trim() || '#05070a';
@@ -151,32 +180,25 @@ const Term = (() => {
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     const state = { fg: null, dim: false, bold: false };
-    const re = /\x1b\[([0-9;]*)m/y;
-    for (let row = 0; row < lines.length; row++) {
-      const line = lines[row];
-      let col = 0, i = 0;
-      while (i < line.length) {
-        if (line.charCodeAt(i) === 27) {
-          re.lastIndex = i;
-          const m = re.exec(line);
-          if (m) { applySgr(state, m[1]); i = re.lastIndex; continue; }
-        }
-        const cp = line.codePointAt(i);
-        const c = String.fromCodePoint(cp);
-        i += c.length;
-        if (row < rows && col < cols) {
-          ctx.globalAlpha = state.dim ? 0.5 : 1;
-          drawCell(c, col * cw, row * ch, state.fg ? PALETTE[state.fg] : DEFAULT_FG, state.bold);
-        }
-        col++;
-      }
-    }
+    for (let row = 0; row < lines.length; row++) drawLine(lines[row], row, 0, state, null);
+    for (const o of overlays) drawLine(o.text, o.row, o.col, { fg: null, dim: false, bold: false }, o.bg);
     ctx.globalAlpha = 1;
+  }
+
+  // mode : true (grand format), false (normal) ou { cols, rows } (normal, cases
+  // réduites si besoin pour que cette grille tienne dans la fenêtre)
+  function setLarge(mode) {
+    const big = mode === true;
+    const f = mode && typeof mode === 'object' ? mode : null;
+    if (large === big && JSON.stringify(fit) === JSON.stringify(f)) return;
+    large = big;
+    fit = f;
+    layout();
   }
 
   function resize() {
     layout();
-    if (painter) { lines = []; painter(); }
+    if (painter) { lines = []; overlays = []; painter(); }
     draw();
   }
   window.addEventListener('resize', resize);
@@ -187,7 +209,12 @@ const Term = (() => {
     get rows() { return rows; },
     println(s = '') { for (const part of String(s).split('\n')) lines.push(part); },
     // show remplace l'écran par ce que dessine fn (rappelé si la fenêtre change de taille)
-    show(fn) { painter = fn; lines = []; fn(); draw(); },
+    // big = true : grand format (carte, combat) ; { cols, rows } : normal ajusté ; sinon normal
+    show(fn, big = false) { setLarge(big); painter = fn; lines = []; overlays = []; fn(); draw(); },
+    setLarge,
+    // overlay pose un texte à une position fixe, par-dessus l'écran (à appeler dans show)
+    overlay(row, col, text, bg = null) { overlays.push({ row: Math.round(row), col: Math.round(col), text, bg }); },
+    get bgColor() { return getComputedStyle(document.body).getPropertyValue('--bg').trim() || '#05070a'; },
     resize,
   };
 })();
@@ -210,6 +237,8 @@ const Input = (() => {
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     if (e.target && e.target.id === 'textin') return; // géré par l'événement input
     if (KEYMAP[e.key]) { e.preventDefault(); push({ key: KEYMAP[e.key], ch: '' }); return; }
+    // barre d'espace : reconnue par sa touche physique, quel que soit le clavier
+    if (e.code === 'Space' || e.key === 'Spacebar') { e.preventDefault(); push({ key: '', ch: ' ' }); return; }
     if (e.key.length === 1) { e.preventDefault(); push({ key: '', ch: e.key }); }
   });
 
