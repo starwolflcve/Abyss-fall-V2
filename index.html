@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#05070a">
+  <meta name="description" content="Abyss Fall : RPG d'aventure rétro au tour par tour. Descends les cinq étages du puits des abysses et terrasse le dragon.">
+  <title>Abyss Fall</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='%2305070a'/%3E%3Cpath d='M3 13 8 3l5 10H10L8 8l-2 5z' fill='%236dff80'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <main id="stage">
+    <canvas id="screen" aria-label="Écran du jeu Abyss Fall" tabindex="0"></canvas>
+  </main>
+
+  <input id="textin" type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" aria-label="Saisie du pseudo">
+
+  <nav id="controls" aria-label="Commandes tactiles">
+    <div class="pad">
+      <button data-key="up" class="up" aria-label="Haut">▲</button>
+      <button data-key="left" class="left" aria-label="Gauche">◀</button>
+      <button data-key="right" class="right" aria-label="Droite">▶</button>
+      <button data-key="down" class="down" aria-label="Bas">▼</button>
+    </div>
+    <div class="actions">
+      <button data-key="kbd" class="kbd" aria-label="Clavier">⌨</button>
+      <button data-key="r" aria-label="Fiche du personnage">R</button>
+      <button data-key="esc" aria-label="Échap">Échap</button>
+      <button data-key="enter" class="enter" aria-label="Entrée">Entrée</button>
+    </div>
+  </nav>
+
+  <script src="js/data.js"></script>
+  <script src="js/terminal.js"></script>
+  <script src="js/game.js"></script>
+</body>
+</html>
