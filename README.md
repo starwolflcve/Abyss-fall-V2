@@ -8,9 +8,39 @@ Le rendu imite le terminal d'origine. Un terminal virtuel est dessiné sur un
 `<canvas>`, ce qui garde les cadres, les cartes et les sprites alignés au pixel
 près, quelles que soient les polices installées.
 
+## Installer le jeu
+
+Le jeu s'installe comme une application, sans navigateur ni connexion.
+
+**Mac** (`AbyssFall-Mac.dmg`, puces Apple et Intel)
+
+1. Ouvre le `.dmg` et glisse **Abyss Fall** dans **Applications**.
+2. Lance le jeu. Au premier lancement, macOS le bloque car il n'est pas signé
+   par un compte Apple payant : ferme le message, puis va dans *Réglages Système
+   → Confidentialité et sécurité* et clique sur **Ouvrir quand même**.
+
+**Windows** (`AbyssFall-Windows.exe`, Windows 10 et 11)
+
+1. Ouvre le `.exe`. Si Windows affiche « Windows a protégé votre ordinateur »,
+   clique sur **Informations complémentaires → Exécuter quand même**.
+2. Le jeu s'installe, se lance et ajoute un raccourci sur le bureau.
+
+Plein écran : `Ctrl + Cmd + F` sur Mac, `F11` sur Windows.
+
+### Créer les installateurs
+
+Il faut [Node.js](https://nodejs.org).
+
+```sh
+npm install
+npm start         # tester l'application sans l'installer
+npm run dist      # sur Mac : crée les deux installateurs dans dist/
+npm run dist:win  # sur Windows : crée seulement le .exe
+```
+
 ## Lancer en local
 
-Le site est entièrement statique : pas de build, pas de dépendances.
+La version web est entièrement statique : pas de build, pas de dépendances.
 
 ```sh
 python3 -m http.server 8000
@@ -49,6 +79,7 @@ Commandes** du jeu.
 ## Organisation
 
 - `index.html` : la page.
+- `desktop/` : la fenêtre de l'application installable (Electron) et son icône.
 - `css/style.css` : mise en page et commandes tactiles.
 - `js/terminal.js` : terminal virtuel (rendu canvas des couleurs ANSI, blocs et
   cadres) et gestion du clavier et des boutons tactiles.
@@ -57,5 +88,5 @@ Commandes** du jeu.
 - `js/data.js` : cartes du puits et dessins (écran-titre, village, forge,
   marchand, sprites). Ce fichier est généré à partir du code Go.
 
-Comme dans la version terminal, la progression et les options ne sont pas
-sauvegardées : recharger la page relance une partie.
+La partie s'enregistre depuis le menu pause (`Espace` sur la carte →
+**Sauvegarde**). Les options, elles, ne sont pas conservées d'une fois à l'autre.

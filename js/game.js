@@ -3,6 +3,10 @@
 
 const DATA = window.ABYSS_DATA;
 
+// BUREAU : le jeu tourne dans l'application installée (Electron), pas dans un navigateur
+const BUREAU = navigator.userAgent.includes('Electron/');
+const PLEIN_ECRAN = navigator.platform.startsWith('Mac') ? 'Ctrl + Cmd + F' : 'F11';
+
 // =====================================================================
 // Outils
 // =====================================================================
@@ -1777,7 +1781,7 @@ async function pauseMenu(game, saveGame) {
       if (selected === 2) return 'menu';
       message = writeSave(saveGame)
         ? `${ESC}[1;93m✦ Partie sauvegardée !${uiReset}`
-        : `${ESC}[91mImpossible de sauvegarder (stockage du navigateur bloqué).${uiReset}`;
+        : `${ESC}[91mImpossible de sauvegarder (stockage bloqué).${uiReset}`;
     }
   }
 }
@@ -2611,6 +2615,7 @@ async function Options() {
         'Carte : flèches ou Z/Q/S/D (W/A aussi)',
         'R : fiche    I : inventaire    Espace / Échap / P : menu pause',
         'Échap : retour / quitter',
+        ...(BUREAU ? [PLEIN_ECRAN + ' : plein écran'] : []),
         '',
         'Sur la carte :',
         '  personnage blanc : toi      losange rouge : ennemi',
@@ -2674,6 +2679,14 @@ async function Accueil() {
 }
 
 async function quitScreen() {
+  if (BUREAU) {
+    Term.show(() => printCentered(0, gamePanel('Quitter', ['Merci d\'avoir joué à Abyss Fall.', '', 'Ce qui n\'a pas été sauvegardé sera perdu.', '', 'Entrée : fermer le jeu  •  Échap : revenir à l\'écran-titre'], normalWidth)));
+    for (;;) {
+      const k = await getKey();
+      if (k.key === 'enter') { window.close(); return; }
+      if (k.key === 'esc') return;
+    }
+  }
   Term.show(() => printCentered(0, gamePanel('À bientôt', ['Merci d\'avoir joué à Abyss Fall.', '', 'Appuie sur une touche pour revenir à l\'écran-titre.'], normalWidth)));
   await getKey();
 }
@@ -2691,5 +2704,5 @@ async function main() {
 
 main().catch((err) => {
   console.error(err);
-  Term.show(() => printCentered(0, gamePanel('Erreur', [String(err && err.message || err), '', 'Recharge la page pour relancer le jeu.'], normalWidth)));
+  Term.show(() => printCentered(0, gamePanel('Erreur', [String(err && err.message || err), '', BUREAU ? 'Ferme puis rouvre le jeu.' : 'Recharge la page pour relancer le jeu.'], normalWidth)));
 });
