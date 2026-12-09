@@ -1,4 +1,4 @@
-# Abyss Fall — version web
+# Abyss Fall 
 
 Version navigateur d'Abyss-Fall, le RPG d'aventure en terminal
 écrit en Go. Le jeu est le même : crée un personnage, descends les cinq étages du
